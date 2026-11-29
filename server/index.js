@@ -1,0 +1,79 @@
+import express from 'express';
+import {z} from 'zod';
+import {randomUUID} from 'node:crypto';
+import {parseArgs} from 'node:util';
+import {mkdirSync,existsSync} from 'node:fs';
+import PDFDocument from 'pdfkit';
+import {createEngine} from './engine.js';
+import {scenarios} from './scenarios.js';
+import {localNarrator} from './local-model.js';
+try{process.loadEnvFile();}catch(error){if(error.code!=='ENOENT')throw error;}
+const {values:cli}=parseArgs({options:{port:{type:'string'},host:{type:'string'},strictPort:{type:'boolean'}}});
+const port=Number(cli.port||process.env.PORT||5173);
+const host=cli.host||process.env.HOST||'127.0.0.1';
+const database=process.env.PULSE_DB||'data/pulsepilot.sqlite';
+mkdirSync('data',{recursive:true});
+const engine=createEngine(database,650,localNarrator(process.env.OLLAMA_MODEL));
+const app=express();
+const token=randomUUID();
+app.disable('x-powered-by');
+app.use(express.json({limit:'16kb'}));
+app.use('/api',(req,res,next)=>{
+ res.set('Cache-Control','no-store');
+ if(req.method==='POST'&&(req.get('X-Pulse-Token')!==token||!req.is('application/json')))return res.status(403).json({error:'Invalid simulation session'});
+ next();
+});
+app.get('/api/state',(_req,res)=>res.json({...engine.snapshot(),token}));
+app.get('/api/events',(req,res)=>{
+ res.set({'Content-Type':'text/event-stream','Connection':'keep-alive','X-Accel-Buffering':'no'});res.flushHeaders();
+ const send=()=>res.write('data: '+JSON.stringify(engine.snapshot())+'\n\n');
+ const keep=setInterval(()=>res.write(': heartbeat\n\n'),15000);
+ engine.events.on('change',send);send();
+ req.on('close',()=>{clearInterval(keep);engine.events.off('change',send);});
+});
+const launch=z.object({scenario:z.enum(scenarios.map(s=>s.id)),speed:z.number().min(.05).max(30),failure:z.enum(['none','tool','sandbox','candidate','remediation']),timeout:z.number().int().min(1).max(3600)}).strict();
+const decision=z.object({action:z.enum(['approve','reject','modify']),proposalId:z.uuid(),note:z.string().max(500).optional()}).strict();
+function mutation(schema,handler){
+ return (req,res)=>{
+  const parsed=schema.safeParse(req.body);
+  if(!parsed.success)return res.status(400).json({error:'Invalid request',details:parsed.error.issues});
+  try{res.json(handler(req,parsed.data));}catch(error){res.status(409).json({error:error.message});}
+ };
+}
+app.post('/api/incidents',mutation(launch,(_req,data)=>({id:engine.create(data).id})));
+app.post('/api/incidents/:id/approval',mutation(decision,(req,data)=>engine.decide(req.params.id,data)));
+app.post('/api/reset',mutation(z.object({}).strict(),()=>{engine.reset();return {ok:true};}));
+app.get('/api/incidents/:id/report/:format',(req,res)=>{
+ const report=engine.get(req.params.id)?.report;
+ if(!report)return res.status(404).json({error:'No report available'});
+ if(req.params.format==='json'){res.attachment(report.id+'.json').json(report);return;}
+ if(req.params.format!=='pdf')return res.sendStatus(404);
+ res.attachment(report.id+'.pdf').type('application/pdf');
+ const doc=new PDFDocument({margin:54,info:{Title:`PulsePilot AI • ${report.id}`}});
+ doc.pipe(res);
+ doc.fontSize(11).fillColor('#126352').text('PULSEPILOT AI / SYNTHETIC INCIDENT REPORT');
+ doc.moveDown().fontSize(23).fillColor('#17231e').text(report.title);
+ doc.fontSize(10).text(`${report.id}  |  ${report.severity}  |  ${report.status}  |  ${report.service}`);
+ const section=(title,value)=>{doc.moveDown().fontSize(13).text(title);doc.moveDown(.3).fontSize(10).text(value);};
+ section('Executive summary',report.summary);
+ section('Probable root cause',report.root?`${report.root.summary} (${report.root.confidence}% confidence)\nEvidence: ${report.root.references.join(', ')}`:'Diagnosis unavailable');
+ if(report.root?.modelNote)section('Optional Ollama briefing',report.root.modelNote);
+ section('Evidence',Object.entries(report.evidence.configuration).map(([key,value])=>`${key}: ${value}`).concat(report.evidence.logs.map(log=>`${log.id} ${log.message}`)).join('\n'));
+ section('Remediation and approval',`${report.proposal?.summary||'No remediation proposed'}\nExecuted: ${!!report.executed} • Rolled back: ${!!report.rolledBack}\n${report.audit.map(a=>`${a.time} ${a.action} ${a.note||''}`).join('\n')}`);
+ section('Sandbox',report.sandbox.flatMap(run=>[run.proposal.summary,...run.tests.map(t=>`${t.passed?'PASS':'FAIL'}  ${t.name}`)]).join('\n')||'No tests run');
+ section('Recovery',`P95: ${report.before.p95} ms to ${report.after.p95} ms\nError rate: ${report.before.error}% to ${report.after.error}%\n${report.recovery?.summary||'Recovery verification unavailable'}`);
+ section('Timeline',report.timeline.map(t=>`${t.time}  ${t.message}`).join('\n'));
+ section('Remaining risks and lessons',`${report.remainingRisks}\n${report.lessons}\n${report.nextSteps.join('\n')}`);
+ doc.end();
+});
+app.use('/api',(_req,res)=>res.status(404).json({error:'API route not found'}));
+if(existsSync('dist/index.html')&&process.env.PULSE_VITE!=='1'){
+ app.use(express.static('dist'));
+ app.get(/.*/,(_req,res)=>res.sendFile('index.html',{root:'dist'}));
+}else{
+ const {createServer}=await import('vite');
+ const vite=await createServer({server:{middlewareMode:true,allowedHosts:true},appType:'spa'});
+ app.use(vite.middlewares);
+}
+app.use((error,_req,res,_next)=>res.status(error.status||500).json({error:error.status===400?'Malformed JSON':'Request failed'}));
+app.listen(port,host,()=>console.log(`PulsePilot AI running at http://localhost:${port}`));

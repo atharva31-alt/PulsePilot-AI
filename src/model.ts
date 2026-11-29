@@ -1,0 +1,26 @@
+export type Metrics={p50:number,p95:number,p99:number,error:number,requests:number,cpu:number,memory:number,connections:number,hit:number}
+export type Log={id:string,time:string,level:string,service:string,message:string}
+export type Timing={id:string,time:string,message:string,level:string}
+export type Proposal={id:string,summary:string,service:string,risk:string,impact:string,eta:string,rollback:string,references:string[],candidate:number}
+export type Decision={action:string,time:string,note?:string,proposalId:string}
+export type TestRun={proposal:Proposal,tests:{name:string,passed:boolean}[],before:Metrics,after:Metrics,passed:boolean,sideEffects:string,rollbackReady:boolean}
+export type Memory={id:string,title:string,service:string,severity:string,seeded:boolean,cause:string,successfulFix:string,outcome:string,lessons:string,score?:number,influence?:string}
+export type Diagnosis={summary:string,confidence:number,references:string[],evidence?:{id:string,observation:string,supports:boolean}[],alternatives:{cause:string,confidence:number,evidence:string}[],memory:Memory[],modelNote?:string,modelStatus?:string}
+export type AgentNode={id:number,title:string,agent:string,status:string,start?:number,duration?:number,input?:unknown,output?:{summary?:string,references?:string[]},tools:unknown[],error?:string}
+export type Incident={id:string,title:string,scenario:{id:string,cause:string},service:string,severity:string,status:string,createdAt:string,restoredAt?:string,closedAt?:string,detectedAfterMs:number,current:Metrics,evidence:{logs:Log[],configuration:Record<string,string>,metrics:{baseline:Metrics,incident:Metrics}},nodes:AgentNode[],timeline:Timing[],root?:Diagnosis,proposal?:Proposal,sandbox:TestRun[],deadline?:number,audit:Decision[],report?:{summary:string,remainingRisks:string,lessons:string,nextSteps:string[],before:Metrics,after:Metrics,executed:boolean,rolledBack:boolean},recovery?:{summary:string,passed:boolean}}
+export type Snapshot={incidents:Incident[],services:{name:string,status:string,metrics:Metrics,uptime:number}[],memory:Memory[],baseline:Metrics,latest?:string,scenarios:{id:string,title:string,service:string,severity:string}[],token?:string,modelEnabled?:boolean}
+export const format=(value:string)=>value.replaceAll('_',' ').replace(/^./,letter=>letter.toUpperCase())
+export const clock=(value:string)=>new Date(value).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false})
+export const date=(value:string)=>new Date(value).toLocaleString()
+const metricLabel:Record<keyof Metrics,[string,string]>={
+ requests:['Requests / sec',' rps'],error:['Error rate','%'],p95:['P95 latency',' ms'],p50:['P50 latency',' ms'],p99:['P99 latency',' ms'],cpu:['CPU utilization','%'],memory:['Memory usage','%'],connections:['Database connections',''],hit:['Cache hit rate','%']
+}
+export const metricKeys=Object.keys(metricLabel) as (keyof Metrics)[]
+export const metricName=(key:keyof Metrics)=>metricLabel[key][0]
+export const metricValue=(key:keyof Metrics,value:number)=>value.toLocaleString()+metricLabel[key][1]
+export function download(filename:string,data:unknown){
+ const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}))
+ const link=document.createElement('a')
+ link.href=url;link.download=filename;link.click()
+ setTimeout(()=>URL.revokeObjectURL(url),500)
+}

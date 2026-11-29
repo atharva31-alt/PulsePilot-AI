@@ -1,0 +1,47 @@
+{
+  "name": "pulsepilot-ai",
+  "version": "1.0.0",
+  "description": "Local synthetic incident response prototype",
+  "main": "index.js",
+  "directories": {
+    "test": "tests"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "dev": "node server/index.js",
+    "start": "node server/index.js",
+    "build": "tsc --noEmit && vite build",
+    "e2e": "playwright test",
+    "mcp": "node server/mcp.js"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "dependencies": {
+    "@fontsource/inter": "^5.3.0",
+    "@fontsource/jetbrains-mono": "^5.3.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@xyflow/react": "^13.0.3",
+    "express": "^5.3.0",
+    "framer-motion": "^14.14.0",
+    "lucide-react": "^1.84.0",
+    "pdfkit": "^0.21.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "recharts": "^3.11.3",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.1",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.0"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}
