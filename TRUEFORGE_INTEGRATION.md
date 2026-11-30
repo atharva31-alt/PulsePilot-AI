@@ -81,9 +81,50 @@ Open **Live Agent Workflow → TrueForge timing and cancellation**. Each call sh
 
 TrueForge 0.179.6 forwards native Gemini `model.params.thinking_config` to its Google provider. To try a lower thinking level with a compatible Gemini model, set `$env:TRUEFORGE_GEMINI_THINKING_LEVEL = "low"` and restart PulsePilot. This setting only applies to Phase 2 reasoning on native `google-gemini/` models. It is opt-in so the provider default remains available. Models that accept a numeric token budget can use `TRUEFORGE_GEMINI_THINKING_BUDGET` instead. Set one setting only. For Gemini 3, start by testing the thinking level. Supported token budgets vary by model. The Settings connectivity probe uses its existing model configuration. Compare the workflow timings with the variable unset and set. Model-specific acceptance and speed need live Windows verification. [TrueForge 0.179.6 Gemini adapter](https://github.com/truefoundry/trueforge/blob/v0.179.6/packages/trueforge-core/src/core/llm/VercelAILLM.ts#L418)
 
+## Phase 3 native tool approval
+
+Phase 3 is opt-in and uses a dedicated, loopback-only MCP connector. The bridge exposes one gated synthetic authorization tool. It has no direct action on services. There is no session-wide approval.
+
+### Windows setup
+
+In the terminal that launches TrueForge, stop the current instance, add the following setting, then restart TrueForge with your existing launch command and data directory. If you already use an outbound allowlist, retain its entries and add `127.0.0.1` instead of replacing it.
+
+```powershell
+$env:OUTBOUND_URL_ALLOWED_HOSTS = '["127.0.0.1"]'
+```
+
+In the PulsePilot PowerShell terminal, stop the old server and run:
+
+```powershell
+Set-Location "$HOME\Documents\PulsePilot-AI"
+git pull --ff-only origin main
+npm.cmd ci
+$env:TRUEFORGE_ENABLED = "true"
+$env:TRUEFORGE_INVESTIGATION = "true"
+$env:TRUEFORGE_BASE_URL = "http://localhost:8790"
+$env:TRUEFORGE_MODEL = "google-gemini/gemini-3-6-flash"
+$env:TRUEFORGE_NATIVE_APPROVAL = "true"
+$env:TRUEFORGE_APPROVAL_MCP_TOKEN = ([guid]::NewGuid().ToString("N") + [guid]::NewGuid().ToString("N"))
+npm.cmd run register:trueforge-approval
+npm.cmd run build
+npm.cmd start
+```
+
+Register the connector once. On later runs reuse the same token from your private configuration and skip registration. To rotate it, update the connector's `Authorization` header in TrueForge and set the new value in PulsePilot. Keep both servers on loopback. Phase 3 adds a model turn to request the native gate. `TRUEFORGE_APPROVAL_TIMEOUT_MS` defaults to 30 seconds and applies within the active report budget. Approval wait is measured separately.
+
+Open PulsePilot, choose **TrueForge native** at launch, and run the Checkout API incident. Review the pending request in **Approval Center** and compare its ID with TrueForge's `tool.approval_required` event. Approve once, then inspect the decision record and gated tool receipt in **Live Agent Workflow**. Confirm that native approval is verified in Settings and that the report includes the approval ID, decision, times and recovery outcome. Repeat with **Reject**. To test failure handling, stop TrueForge after the request appears and try to approve. The incident must stop before remediation. Start a new **Local demo approval** incident to run the deterministic demo. There is no in-flight switch to local approval.
+
+### Native lifecycle and safety
+
+For upstream 0.179.6, a gated tool ends a turn with `required_actions`. The decision is submitted as a new turn with `previous_turn_id` and a single `user.tool_approval` input. That release persists the decision in the continuation turn input, so the continuation turn ID is the durable decision reference. The documented newer paused-turn lifecycle posts the same decision to `/api/v1/sessions/{session_id}/turns/{turn_id}/events` and verifies the persisted approval event. A live runtime test used 0.179.6 and a scripted model; the paused-turn protocol was tested with a mock.
+
+PulsePilot verifies the exact native tool-call event against the incident, immutable proposal fingerprint, and passing sandbox run. On approval the bridge accepts one authenticated receipt only while that operator decision is being submitted. PulsePilot requires both persisted native proof and the matching tool response before applying the synthetic change. Rejection, expiry, unavailable or stale native state, and a PulsePilot restart during approval prevent execution. A changed proposal requires a new gate. If TrueForge restarts, PulsePilot revalidates the pending session and turn before any decision. If the runtime lost that state, it fails closed.
+
+[TrueForge tool approval documentation](https://trueforge.dev/api/use-agent#tool-approvals) · [TrueForge v0.179.6 lifecycle](https://github.com/truefoundry/trueforge/blob/v0.179.6/docs/api/use-agent.mdx#tool-approvals)
+
 ## Subsequent phases
 
-Native Tool Approval, Sub-Agents, Memory, Context Engineering, MCP Tools and Skills, and Sandboxed Code Execution remain future integration work. PulsePilot still uses its existing local implementations for incident execution and approvals.
+General MCP tools and skills, native sub-agents, memory, context engineering, and sandboxed code execution remain future work. Phase 3 uses MCP only as the transport for the dedicated approval tool. Simulation and sandbox checks run in PulsePilot.
 
 ## MCP stdio
 

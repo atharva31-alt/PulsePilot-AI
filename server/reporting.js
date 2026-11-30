@@ -7,6 +7,7 @@ export function compileReport(i, summary){
  return {
   id:i.id,title:i.title,summary,status:i.status,severity:i.severity,service:i.service,
   detectedAt:i.createdAt,closedAt:i.closedAt,root:i.root,evidence:i.evidence,
+  approvalMode:i.approvalMode||'local',nativeApproval:i.nativeApproval,
   proposal:i.proposal,executed:!!i.applied,rolledBack:!!i.rolledBack,audit:i.audit,
   sandbox:i.sandbox,before:i.evidence.metrics.incident,after:i.current,
   recovery:i.recovery||null,timeline:i.timeline,

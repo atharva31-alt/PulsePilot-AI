@@ -9,6 +9,7 @@ import {scenarios} from './scenarios.js';
 import {localNarrator} from './local-model.js';
 import {createTrueForgeAdapter} from './trueforge.js';
 import {executionMode} from './reporting.js';
+import {createNativeApproval,mountApprovalBridge,nativeApprovalSettings} from './native-approval.js';
 import {createInvestigation} from './investigation.js';
 try{process.loadEnvFile();}catch(error){if(error.code!=='ENOENT')throw error;}
 const {values:cli}=parseArgs({options:{port:{type:'string'},host:{type:'string'},strictPort:{type:'boolean'}}});
@@ -17,6 +18,9 @@ const host=cli.host||process.env.HOST||'127.0.0.1';
 const database=process.env.PULSE_DB||'data/pulsepilot.sqlite';
 mkdirSync('data',{recursive:true});
 const trueforge=createTrueForgeAdapter();
+const nativeSettings=nativeApprovalSettings();
+if(nativeSettings&&!['127.0.0.1','localhost','::1'].includes(host))throw Error('Phase 3 requires a loopback PulsePilot host');
+const native=nativeSettings?createNativeApproval(trueforge.approvalTransport,nativeSettings):null;
 const reasoning=process.env.TRUEFORGE_INVESTIGATION==='true'?createInvestigation(trueforge):null;
 const timeoutSetting=z.coerce.number().int().min(500).max(60000);
 const callMs=reasoning?timeoutSetting.parse(process.env.TRUEFORGE_REASONING_TIMEOUT_MS??30000):30000;
@@ -26,11 +30,12 @@ const stageTimeouts=Object.fromEntries(['plan','assess','conclude','report'].fla
 }));
 const engine=createEngine(database,650,localNarrator(process.env.OLLAMA_MODEL),reasoning,{
  callMs,stageTimeouts,modelPlanning:process.env.TRUEFORGE_MODEL_PLANNING==='true'
-});
+},native);
 const app=express();
 const token=randomUUID();
 app.disable('x-powered-by');
 app.use(express.json({limit:'16kb'}));
+if(nativeSettings)mountApprovalBridge(app,nativeSettings,engine.receiveApprovalReceipt);
 app.use('/api',(req,res,next)=>{
  res.set('Cache-Control','no-store');
  if(req.method==='POST'&&(req.get('X-Pulse-Token')!==token||!req.is('application/json')))return res.status(403).json({error:'Invalid simulation session'});
@@ -49,13 +54,13 @@ app.get('/api/events',(req,res)=>{
  engine.events.on('change',send);send();
  req.on('close',()=>{clearInterval(keep);engine.events.off('change',send);});
 });
-const launch=z.object({scenario:z.enum(scenarios.map(s=>s.id)),speed:z.number().min(.05).max(30),failure:z.enum(['none','tool','sandbox','candidate','remediation']),timeout:z.number().int().min(1).max(3600)}).strict();
-const decision=z.object({action:z.enum(['approve','reject','modify']),proposalId:z.uuid(),note:z.string().max(500).optional()}).strict();
+const launch=z.object({scenario:z.enum(scenarios.map(s=>s.id)),speed:z.number().min(.05).max(30),failure:z.enum(['none','tool','sandbox','candidate','remediation']),timeout:z.number().int().min(1).max(3600),approvalMode:z.enum(['native','local']).optional()}).strict();
+const decision=z.object({action:z.enum(['approve','reject','modify']),proposalId:z.uuid(),approvalId:z.string().min(1).max(128).optional(),note:z.string().max(500).optional()}).strict();
 function mutation(schema,handler){
- return (req,res)=>{
+ return async(req,res)=>{
   const parsed=schema.safeParse(req.body);
   if(!parsed.success)return res.status(400).json({error:'Invalid request',details:parsed.error.issues});
-  try{res.json(handler(req,parsed.data));}catch(error){res.status(409).json({error:error.message});}
+  try{res.json(await handler(req,parsed.data));}catch(error){res.status(409).json({error:error.message});}
  };
 }
 app.post('/api/incidents',mutation(launch,(_req,data)=>({id:engine.create(data).id})));
@@ -84,7 +89,15 @@ app.get('/api/incidents/:id/report/:format',(req,res)=>{
  if(report.root?.limitations?.length)section('Evidence limitations',report.root.limitations.join('\n'));
  if(report.root?.modelNote)section('Optional Ollama briefing',report.root.modelNote);
  section('Evidence',Object.entries(report.evidence.configuration).map(([key,value])=>`${key}: ${value}`).concat(report.evidence.logs.map(log=>`${log.id} ${log.message}`)).join('\n'));
- section('Remediation and approval',`${report.proposal?.summary||'No remediation proposed'}\nExecuted: ${!!report.executed} • Rolled back: ${!!report.rolledBack}\n${report.audit.map(a=>`${a.time} ${a.action} ${a.note||''}`).join('\n')}`);
+ section('Approval mode',report.approvalMode==='native'?'TrueForge-native':'Local demo');
+ if(report.nativeApproval)section('Native approval',[
+  `Status: ${report.nativeApproval.status}`,
+  report.nativeApproval.approvalId&&`Approval event: ${report.nativeApproval.approvalId}`,
+  report.nativeApproval.sessionId&&`Session: ${report.nativeApproval.sessionId}`,
+  report.nativeApproval.turnId&&`Turn: ${report.nativeApproval.turnId}`,
+  report.nativeApproval.requestedAt&&`Requested: ${report.nativeApproval.requestedAt}`
+ ].filter(Boolean).join('\n'));
+ section('Remediation and approval',`${report.proposal?.summary||'No remediation proposed'}\nExecuted: ${!!report.executed} • Rolled back: ${!!report.rolledBack}\n${report.audit.map(a=>`${a.time} ${a.action} [${a.source||'local'}] ${a.approvalId||''} ${a.decisionId||''} ${a.decidedAt||''} ${a.note||''}`).join('\n')}`);
  section('Sandbox',report.sandbox.flatMap(run=>[run.proposal.summary,...run.tests.map(t=>`${t.passed?'PASS':'FAIL'}  ${t.name}`)]).join('\n')||'No tests run');
  section('Recovery',`P95: ${report.before.p95} ms to ${report.after.p95} ms\nError rate: ${report.before.error}% to ${report.after.error}%\n${report.recovery?.summary||'Recovery verification unavailable'}`);
  section('Timeline',report.timeline.map(t=>`${t.time}  ${t.message}`).join('\n'));

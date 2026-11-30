@@ -3,7 +3,7 @@ import {Background,Controls,Handle,Position,ReactFlow,type NodeProps,type Node} 
 import {Bot,CodeXml,GitBranch} from 'lucide-react'
 import '@xyflow/react/dist/style.css'
 import {Badge,Empty,Panel,Timeline} from './ui'
-import {format,investigationMode,type AgentNode,type Incident} from './model'
+import {approvalLabel,format,investigationMode,type AgentNode,type Incident} from './model'
 
 const positions=[[0,66],[232,66],[464,0],[464,132],[696,66],[928,66],[928,286],[696,286],[464,286],[232,286],[0,286],[0,450],[232,450]]
 const pairs=[[0,1],[1,2],[1,3],[2,4],[3,4],[4,5],[5,6],[6,7],[7,8],[8,9],[9,10],[10,11],[11,12]]
@@ -22,6 +22,7 @@ export function Workflow({incident}:{incident?:Incident}){
  const node=incident.nodes[selected]
  return <><Panel title={incident.title} action={<Badge value={incident.status}/>}>
   <div className="annotation" role="status"><strong>{investigationMode(incident.investigation)}</strong>{incident.investigation?.model&&<code>{incident.investigation.model}</code>}{incident.investigation?.fallbackReason&&<span>{incident.investigation.fallbackReason.replaceAll('_',' ')}</span>}</div>
+  <div className="annotation"><strong>{approvalLabel(incident.approvalMode)}</strong>{incident.nativeApproval&&<span>{format(incident.nativeApproval.status)}</span>}{incident.nativeApproval?.approvalId&&<code>{incident.nativeApproval.approvalId}</code>}</div>
   {!!incident.investigation?.modelCalls?.length&&<details className="panel-body" open={incident.investigation.modelCalls.some(call=>['timeout','time_budget','cancelled'].includes(call.status))}>
    <summary>TrueForge timing and cancellation</summary>
    {incident.investigation.modelCalls.map(call=><div className="record" key={call.stage}>

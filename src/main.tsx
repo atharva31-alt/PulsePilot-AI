@@ -8,7 +8,7 @@ import '@fontsource/inter/latin-600.css'
 import '@fontsource/inter/latin-700.css'
 import '@fontsource/jetbrains-mono/latin-400.css'
 import './styles.css'
-import type {Incident,Snapshot} from './model'
+import type {ApprovalMode,Incident,Snapshot} from './model'
 import {Badge,Modal,Timeline} from './ui'
 import {Overview} from './overview'
 import {Approvals,Detail,IncidentList,MemoryScreen,Observability,Reports,Sandbox,Settings,type Preferences} from './screens'
@@ -44,6 +44,9 @@ function App(){
  const [mobile,setMobile]=useState(false)
  const [popover,setPopover]=useState('')
  const [scenario,setScenario]=useState('checkout')
+ const [approvalMode,setApprovalMode]=useState<ApprovalMode>()
+ const nativeEnabled=state?.nativeApprovalStatus==='unverified'||state?.nativeApprovalStatus==='verified'
+ const selectedApprovalMode=approvalMode??(nativeEnabled?'native':'local')
  const [query,setQuery]=useState('')
  const [toast,setToast]=useState('')
  const [busy,setBusy]=useState(false)
@@ -86,12 +89,12 @@ function App(){
  const launch=async()=>{
   if(!Number.isInteger(preferences.timeout)||preferences.timeout<1||preferences.timeout>3600){notify('Set an approval timeout between 1 and 3,600 seconds.');return}
   setBusy(true)
-  try{const {id}=await post('incidents',{...preferences,scenario});setPopover('');go('Live Agent Workflow?id='+id);notify('Simulation started')}
+  try{const {id}=await post('incidents',{...preferences,scenario,approvalMode:nativeEnabled?selectedApprovalMode:'local'});setPopover('');go('Live Agent Workflow?id='+id);notify('Simulation started')}
   catch(error){notify(error instanceof Error?error.message:'Request failed')}finally{setBusy(false)}
  }
  const decide=async(i:Incident,action:string,note:string)=>{
   if(!i.proposal)return
-  try{await post('incidents/'+i.id+'/approval',{action,proposalId:i.proposal.id,note});notify('Decision recorded');if(action==='approve')go('Live Agent Workflow?id='+i.id)}
+  try{await post('incidents/'+i.id+'/approval',{action,proposalId:i.proposal.id,approvalId:i.nativeApproval?.approvalId,note});notify('Decision recorded');if(action==='approve')go('Live Agent Workflow?id='+i.id)}
   catch(error){notify(error instanceof Error?error.message:'Request failed')}
  }
  const toggleTheme=()=>setTheme(theme==='dark'?'light':'dark')
@@ -117,7 +120,7 @@ function App(){
    case 'Sandbox':content=<><div className="view-toolbar">{pick(state.incidents,selected?.id)}</div><Sandbox incident={selected}/></>;break
    case 'Incident Memory':content=<MemoryScreen key={route} state={state} initial={args.get('search')||''}/>;break
    case 'Reports':content=<><div className="view-toolbar">{pick(state.incidents.filter(i=>i.report),report?.id)}</div><Reports incident={report}/></>;break
-   case 'Settings':content=<Settings token={token} investigationEnabled={!!state.trueForgeInvestigationEnabled} preferences={preferences} setPreferences={setPreferences} theme={theme} toggleTheme={toggleTheme} reset={()=>setPopover('reset')} guide={()=>setPopover('guide')}/>;break
+   case 'Settings':content=<Settings token={token} nativeApprovalStatus={state.nativeApprovalStatus} investigationEnabled={!!state.trueForgeInvestigationEnabled} preferences={preferences} setPreferences={setPreferences} theme={theme} toggleTheme={toggleTheme} reset={()=>setPopover('reset')} guide={()=>setPopover('guide')}/>;break
    default:content=<Overview state={state} go={go} open={open}/>
   }
  }
@@ -142,7 +145,7 @@ function App(){
    </main>
   </div>
   {popover&&<Modal title={popover==='simulate'?'Simulate incident':popover==='command'?'Command palette':popover==='notifications'?'Notifications':popover==='reset'?'Reset simulation data':'PulsePilot AI demo guide'} close={()=>setPopover('')}>
-   {popover==='simulate'&&<><p className="muted">Choose a synthetic scenario to start the investigation.</p><div className="scenario-list" role="radiogroup" aria-label="Scenario">{state?.scenarios.map(s=><label key={s.id} className={'scenario '+(scenario===s.id?'selected':'')}><input type="radio" name="scenario" checked={scenario===s.id} onChange={()=>setScenario(s.id)}/><span><strong>{s.title}</strong><small>{s.service}</small></span><Badge value={s.severity}/></label>)}</div><div className="simulation-options"><label className="field">Speed<select value={preferences.speed} onChange={e=>setPreferences({...preferences,speed:Number(e.target.value)})}><option value="0.45">Accelerated</option><option value="1">Quick</option><option value="26">Presentation</option></select></label><span className="muted">{preferences.timeout}s approval window</span></div><div className="actions end"><button className="button secondary" onClick={()=>setPopover('')}>Cancel</button><button className="button primary" disabled={busy} onClick={launch}><Zap size={16}/>{busy?'Starting…':'Start simulation'}</button></div></>}
+   {popover==='simulate'&&<><p className="muted">Choose a synthetic scenario to start the investigation.</p><div className="scenario-list" role="radiogroup" aria-label="Scenario">{state?.scenarios.map(s=><label key={s.id} className={'scenario '+(scenario===s.id?'selected':'')}><input type="radio" name="scenario" checked={scenario===s.id} onChange={()=>setScenario(s.id)}/><span><strong>{s.title}</strong><small>{s.service}</small></span><Badge value={s.severity}/></label>)}</div>{nativeEnabled&&<label className="field">Approval provider<select value={selectedApprovalMode} onChange={e=>setApprovalMode(e.target.value as ApprovalMode)}><option value="native">TrueForge native</option><option value="local">Local demo approval</option></select></label>}<div className="simulation-options"><label className="field">Speed<select value={preferences.speed} onChange={e=>setPreferences({...preferences,speed:Number(e.target.value)})}><option value="0.45">Accelerated</option><option value="1">Quick</option><option value="26">Presentation</option></select></label><span className="muted">{preferences.timeout}s approval window</span></div><div className="actions end"><button className="button secondary" onClick={()=>setPopover('')}>Cancel</button><button className="button primary" disabled={busy} onClick={launch}><Zap size={16}/>{busy?'Starting…':'Start simulation'}</button></div></>}
    {popover==='command'&&<><label className="search-input"><Search size={17}/><input autoFocus aria-label="Search commands" placeholder="Find a screen or action…" value={query} onChange={e=>setQuery(e.target.value)}/></label><div className="command-results">{[['Simulate Incident',Zap],...pages].filter(([name])=>String(name).toLowerCase().includes(query.toLowerCase())).map(([name,Icon])=>{const ItemIcon=Icon as typeof Activity;return <button key={String(name)} onClick={()=>{if(name==='Simulate Incident')showLaunch();else{go(String(name));setPopover('')}}}><ItemIcon size={17}/>{String(name)}<ChevronRight size={14}/></button>})}</div></>}
    {popover==='notifications'&&<Timeline events={events.slice(-20)} empty="You're all caught up"/>}
    {popover==='reset'&&<><p>Reset removes all simulation runs, reports, recorded decisions, and generated memory. Seeded synthetic history stays available.</p><div className="actions end"><button className="button secondary" onClick={()=>setPopover('')}>Cancel</button><button className="button secondary danger" disabled={busy} onClick={async()=>{setBusy(true);try{await post('reset',{});setPopover('');setSeen(0);go('Overview');notify('Demo reset')}catch(error){notify(error instanceof Error?error.message:'Request failed')}finally{setBusy(false)}}}>Reset demo</button></div></>}

@@ -113,6 +113,27 @@ export function createTrueForgeAdapter(env=process.env,{pollMs=500}={}){
   return parsed.data;
  }
 
+ async function selectModel(signal){
+  const {data}=await request('/models',catalog,signal);
+  const names=[...new Set(data.map(model=>model.name))];
+  if(!names.length)throw new RuntimeFailure('no_model');
+  const model=config.model||names[0];
+  if(!config.model&&names.length>1)throw new RuntimeFailure('choose_model');
+  if(!names.includes(model))throw new RuntimeFailure('model_not_found');
+  return model;
+ }
+
+ const approvalTransport={
+  request(path,schema,signal,body){
+   if(configStatus())throw Error('TrueForge is disabled or misconfigured');
+   return request(path,schema,signal,body);
+  },
+  selectModel(signal){
+   if(configStatus())throw Error('TrueForge is disabled or misconfigured');
+   return selectModel(signal);
+  }
+ };
+
  async function check(){
   const unavailable=configStatus();
   if(unavailable)return unavailable;
@@ -134,13 +155,8 @@ export function createTrueForgeAdapter(env=process.env,{pollMs=500}={}){
   let terminal=false;
   let status;
   try{
-   const {data}=await request('/models',catalog,signal);
+   const model=await selectModel(signal);
    diagnostics.discoveryMs=Math.round(performance.now()-startedAt);
-   const names=[...new Set(data.map(model=>model.name))];
-   if(!names.length)throw new RuntimeFailure('no_model');
-   const model=config.model||names[0];
-   if(!config.model&&names.length>1)throw new RuntimeFailure('choose_model');
-   if(!names.includes(model))throw new RuntimeFailure('model_not_found');
    diagnostics.model=model;
    const nativeGemini=reasoning&&model.startsWith('google-gemini/');
    const thinkingLevel=nativeGemini?config.geminiThinkingLevel:undefined;
@@ -237,5 +253,5 @@ export function createTrueForgeAdapter(env=process.env,{pollMs=500}={}){
   if(Date.now()<retryAt)return errorResult(new RuntimeFailure('rate_limited',Math.ceil((retryAt-Date.now())/1000)));
   return invoke({stage,instructions,input,schema,timeoutMs,signal});
  }
- return {check,test,reason};
+ return {check,test,reason,approvalTransport};
 }

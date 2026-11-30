@@ -11,6 +11,7 @@ import {execute} from './tools.js';
 import {compileReport,executionMode} from './reporting.js';
 import {InvestigationFailure,initialReadPlan,investigationContext,publicDiagnosis,readStages} from './investigation.js';
 import {reasoningBudget} from './reasoning-budget.js';
+import {operationBinding} from './native-approval.js';
 
 export const stages=[
  ['Alert received','Orchestrator'],['Investigation planning','Orchestrator'],['Log analysis','Log Detective'],['Metrics analysis','Metrics Analyst'],['Configuration inspection','Root Cause'],['Evidence correlation','Orchestrator'],['Root cause identification','Root Cause'],['Fix proposal','Fix and Test'],['Sandbox testing','Fix and Test'],['Human approval','Human operator'],['Remediation','Recovery and Verification'],['Recovery verification','Recovery and Verification'],['Report and memory update','Orchestrator']
@@ -18,7 +19,7 @@ export const stages=[
 const finished=['resolved','rejected','timed_out','escalated'];
 const seeds=scenarios.map((s,index)=>({id:`HIST-00${index+1}`,title:s.title,scenario:s.id,service:s.service,severity:s.severity,synthetic:true,seeded:true,cause:s.cause,successfulFix:s.fix,attempts:[],audit:[],outcome:'resolved',lessons:`Validate ${s.key} before deployment.`}));
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=null,budgetOptions){
+export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=null,budgetOptions,native=null){
  const db=new DatabaseSync(path);
  db.exec('PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS incidents(id TEXT PRIMARY KEY, data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS memory(id TEXT PRIMARY KEY, data TEXT NOT NULL);');
  const state=new Map(db.prepare('SELECT data FROM incidents ORDER BY rowid').all().map(row=>{const i=JSON.parse(row.data);return [i.id,i];}));
@@ -43,7 +44,7 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=
   const n=i.nodes[index];
   Object.assign(n,{status:'running',start:Date.now(),input,output:null,tools:[],error:null,duration:null,source:null,model:null});
   event(i,`${n.agent} · ${n.title}`);
-  if(!instant)await delay(baseDelay*(modelRuns.has(i.id)?Math.min(i.speed,1):i.speed));
+  if(!instant)await delay(baseDelay*(modelRuns.has(i.id)||i.approvalMode==='native'?Math.min(i.speed,1):i.speed));
   if(state.get(i.id)!==i)throw Error('Incident reset');
   try{
    const result=run(n);
@@ -83,13 +84,20 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=
  function fail(i,error){
   if(state.get(i.id)===i&&!finished.includes(i.status))finalize(i,'escalated',error.message);
  }
+ function revoke(i){
+  if(i.nativeApproval?.sessionId&&native)void native.decide(i.nativeApproval,i.nativeApproval.proposalId,'deny',2500,()=>false)
+   .catch(()=>native.cancel(i.nativeApproval)).catch(()=>{});
+ }
  function expire(i){
-  if(i.status==='awaiting_approval'&&state.get(i.id)===i){
-   timers.delete(i.id);
+  if(['awaiting_approval','approving'].includes(i.status)&&state.get(i.id)===i){
+   clearTimeout(timers.get(i.id));timers.delete(i.id);
    endApprovalWait(i);
-   i.audit.push({action:'timeout',time:new Date().toISOString(),proposalId:i.proposal.id});
+   if(i.nativeApproval)i.nativeApproval.status='expired';
+   i.audit.push({action:'timeout',time:new Date().toISOString(),proposalId:i.proposal.id,
+    source:i.approvalMode||'local',approvalId:i.nativeApproval?.approvalId});
    i.nodes[9].status='failed';i.nodes[9].error='Approval expired';
    finalize(i,'timed_out','Approval expired. No change was applied.');
+   revoke(i);
   }
  }
  function schedule(i){
@@ -237,10 +245,28 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=
    const result=await step(i,8,{proposal:i.proposal.summary,baseline:i.evidence.metrics.baseline},()=>sandbox(i.proposal,i.scenario,i.evidence,i.failure==='sandbox'||(i.failure==='candidate'&&index===0)));
    i.sandbox.push(result);
    if(!result.passed){event(i,'Sandbox rejected the candidate','warning');continue;}
+   if(i.approvalMode==='native'){
+    i.nativeApproval={proposalId:i.proposal.id,binding:operationBinding(i),status:'requesting'};
+    event(i,'Requesting native TrueForge approval');
+    try{
+     const remaining=reasoningBudget('conclude',activeMs(i),budgetOptions).timeoutMs;
+     if(remaining<1000)throw Error('No active time remains to request native approval');
+     const request=await native.begin(i.proposal.id,remaining);
+     if(state.get(i.id)!==i){await native.cancel(request);return;}
+     Object.assign(i.nativeApproval,request,{status:'pending'});
+     event(i,`TrueForge tool.approval_required · ${request.approvalId}`,'warning');
+    }catch{
+     if(state.get(i.id)!==i)return;
+     i.nativeApproval.status='failed';
+     i.nodes[9].status='failed';i.nodes[9].error='Native request could not be verified';
+     finalize(i,'escalated','TrueForge native approval could not be opened. No remediation was applied.');
+     return;
+    }
+   }
    i.status='awaiting_approval';
    i.approvalStartedAt=Date.now();
    i.deadline=i.approvalStartedAt+i.timeout*1000;
-   Object.assign(i.nodes[9],{status:'waiting',start:Date.now(),input:{proposal:i.proposal.summary,deadline:new Date(i.deadline).toISOString()},output:null,duration:null});
+   Object.assign(i.nodes[9],{status:'waiting',start:Date.now(),input:{proposal:i.proposal.summary,deadline:new Date(i.deadline).toISOString(),source:i.approvalMode,approvalId:i.nativeApproval?.approvalId},output:null,duration:null});
    event(i,'Sandbox passed. Human approval requested.','warning');
    schedule(i);
    return;
@@ -320,32 +346,83 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=
   if(!['trueforge','hybrid'].includes(i.investigation?.mode))await step(i,12,{verification:i.recovery.summary},n=>orchestrate(n.title));
   finalize(i,'resolved','Recovery verified. Incident resolved.');
  }
- function create({scenario='checkout',speed=1,failure='none',timeout=180}={}){
+ function create({scenario='checkout',speed=1,failure='none',timeout=180,approvalMode=native?'native':'local'}={}){
+  if(approvalMode==='native'&&!native)throw Error('Native TrueForge approval is disabled');
   const s=scenarios.find(item=>item.id===scenario);
   if(!s)throw Error('Unknown scenario');
   if([...state.values()].some(i=>i.service===s.service&&!finished.includes(i.status)))throw Error('This service already has an active incident');
   const now=Date.now();
   const records=evidence(s,now);
   const i={id:`INC-${randomUUID().slice(0,6).toUpperCase()}`,title:s.title,scenario:s,service:s.service,severity:s.severity,status:'investigating',speed,failure,timeout,createdAt:new Date(now).toISOString(),detectedAfterMs:1500,evidence:records,current:{...records.metrics.incident},liveConfiguration:s.bad,nodes:stages.map(([title,agent],id)=>({id,title,agent,status:'queued',tools:[]})),timeline:[],audit:[],sandbox:[]};
-  i.investigation={mode:reason?'pending':'deterministic',approvalWaitMs:0,decisions:[],modelCalls:[]};
-  if(reason)modelRuns.set(i.id,new AbortController());
+  i.approvalMode=approvalMode;
+  const useReasoning=reason&&!(native&&approvalMode==='local');
+  i.investigation={mode:useReasoning?'pending':'deterministic',approvalWaitMs:0,decisions:[],modelCalls:[]};
+  if(useReasoning)modelRuns.set(i.id,new AbortController());
   state.set(i.id,i);
   event(i,`${s.service} breached its service-level objective`,'critical');
   void investigate(i).catch(error=>fail(i,error));
   return i;
  }
- function decide(id,{action,proposalId,note=''}){
+ function decide(id,{action,proposalId,approvalId,note=''}){
   const i=state.get(id);
   if(!i)throw Error('Incident not found');
   if(i.status!=='awaiting_approval'||i.proposal.id!==proposalId)throw Error('Proposal is no longer pending');
   if(!['approve','reject','modify'].includes(action))throw Error('Invalid approval decision');
   if(Date.now()>=i.deadline){expire(i);throw Error('Approval expired');}
   if(!i.sandbox.at(-1)?.passed||i.sandbox.at(-1)?.proposal.id!==proposalId)throw Error('Sandbox must pass');
-  clearTimeout(timers.get(id));timers.delete(id);
+  if((i.approvalMode||'local')==='native'){
+   const request=i.nativeApproval;
+   if(!native||request?.status!=='pending'||request.approvalId!==approvalId||request.proposalId!==proposalId||request.binding!==operationBinding(i))
+    throw Error('Native approval ID or tested operation does not match');
+   return decideNative(i,action,note);
+  }
+  return completeDecision(i,{action,proposalId,note,time:new Date().toISOString(),source:'local'});
+ }
+ async function decideNative(i,action,note){
+  const request=i.nativeApproval;
+  const decision={action,proposalId:request.proposalId,note,time:new Date().toISOString(),source:'native',approvalId:request.approvalId,toolCallId:request.toolCallId};
+  i.status='approving';
+  request.status='submitting';
+  request.intent=action==='approve'?'allow':'deny';
   endApprovalWait(i);
-  const decision={action,proposalId,note,time:new Date().toISOString()};
+  event(i,`Submitting ${action} to TrueForge · ${request.approvalId}`);
+  try{
+   const remaining=Math.min(i.deadline-Date.now(),reasoningBudget('conclude',activeMs(i),budgetOptions).timeoutMs);
+   if(remaining<1)throw Error('Native approval deadline elapsed');
+   const verified=await native.decide(request,request.proposalId,request.intent,remaining,()=>!!request.receiptAt);
+   if(state.get(i.id)!==i||i.status!=='approving')throw Error('Native approval is no longer active');
+   if(Date.now()>=i.deadline){expire(i);throw Error('Native approval expired');}
+   if(request.binding!==operationBinding(i)||(action==='approve'&&!request.receiptAt))throw Error('Tested operation changed');
+   Object.assign(request,verified,{status:action==='approve'?'approved':'denied'});
+   return completeDecision(i,{...decision,...verified,receiptAt:request.receiptAt});
+  }catch{
+   if(state.get(i.id)===i&&i.status==='approving'){
+    clearTimeout(timers.get(i.id));timers.delete(i.id);
+    request.status='failed';
+    i.audit.push({...decision,action:'failed',requestedAction:action});
+    i.nodes[9].status='failed';i.nodes[9].error='Native decision could not be verified';
+    finalize(i,'escalated','TrueForge native approval could not be verified. No remediation was applied.');
+    revoke(i);
+   }
+   throw Error('TrueForge native approval could not be verified');
+  }
+ }
+ function receiveApprovalReceipt(operationId){
+  const i=[...state.values()].find(item=>item.status==='approving'&&item.proposal?.id===operationId);
+  const request=i?.nativeApproval;
+  if(!request||request.status!=='submitting'||request.intent!=='allow'||request.receiptAt||
+     request.proposalId!==operationId||Date.now()>=i.deadline||request.binding!==operationBinding(i))return false;
+  request.receiptAt=new Date().toISOString();
+  event(i,`TrueForge gated tool receipt · ${request.toolCallId}`);
+  return true;
+ }
+ function completeDecision(i,decision){
+  const {action}=decision;
+  clearTimeout(timers.get(i.id));timers.delete(i.id);
+  endApprovalWait(i);
   i.audit.push(decision);
   Object.assign(i.nodes[9],{status:'completed',output:{summary:action,decision},duration:Date.now()-i.nodes[9].start});
+  if(decision.source==='native')event(i,`TrueForge ${decision.decisionRecord==='continuation_turn'?'continuation decision':'user.tool_approval'} · ${decision.decisionId}`,'success');
   if(action==='reject')finalize(i,'rejected','Operator rejected the proposal. No change was applied.');
   if(action==='modify'){
    i.status='investigating';
@@ -378,15 +455,25 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=
    if(since!==null)downtime+=now-Math.max(since,now-windowMs);
    return {name,status:incident&&incident.status!=='resolved'?(incident.severity==='CRITICAL'?'Critical':'Degraded'):'Operational',metrics:incident?.current||baseline,uptime:100*(1-downtime/windowMs)};
   });
-  return {incidents,services:health,memory:memory(),modelEnabled:!!narrate,trueForgeInvestigationEnabled:!!reason,latest:latest?.id,scenarios:scenarios.map(({id,title,service,severity})=>({id,title,service,severity})),baseline};
+  const nativeApprovalStatus=!native?'disabled':incidents.some(i=>i.audit.some(a=>a.source==='native'&&a.action==='approve'&&a.decisionId&&a.receiptAt))?'verified':'unverified';
+  return {incidents,services:health,nativeApprovalStatus,memory:memory(),modelEnabled:!!narrate,trueForgeInvestigationEnabled:!!reason,latest:latest?.id,scenarios:scenarios.map(({id,title,service,severity})=>({id,title,service,severity})),baseline};
  }
  function reset(){
   for(const timer of timers.values())clearTimeout(timer);
   for(const run of modelRuns.values())run.abort();
+  const pending=[...state.values()].filter(i=>['approving','awaiting_approval'].includes(i.status)&&i.approvalMode==='native');
   modelRuns.clear();timers.clear();state.clear();db.exec('DELETE FROM incidents; DELETE FROM memory;');events.emit('change',null);
+  for(const i of pending)revoke(i);
  }
  for(const i of state.values()){
-  if(i.status==='awaiting_approval')schedule(i);
+  if(['awaiting_approval','approving'].includes(i.status)&&i.approvalMode==='native'){
+   endApprovalWait(i);
+   if(i.nativeApproval)i.nativeApproval.status='cancelled';
+   i.audit.push({action:'cancelled',time:new Date().toISOString(),proposalId:i.proposal.id,source:'native',approvalId:i.nativeApproval?.approvalId});
+   i.nodes[9].status='failed';i.nodes[9].error='Native approval invalidated by restart';
+   finalize(i,'escalated','PulsePilot restarted during native approval. The request was invalidated.');
+   revoke(i);
+  }else if(i.status==='awaiting_approval')schedule(i);
   else if(!finished.includes(i.status)){
    if(i.applied&&!i.rolledBack&&i.snapshot){
     i.status='remediating';
@@ -402,5 +489,5 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=
    save(i);
   }
  }
- return {create,decide,snapshot,reset,events,get:id=>state.get(id),close(){for(const run of modelRuns.values())run.abort();modelRuns.clear();for(const timer of timers.values())clearTimeout(timer);timers.clear();state.clear();db.close();}};
+ return {create,decide,receiveApprovalReceipt,snapshot,reset,events,get:id=>state.get(id),close(){for(const run of modelRuns.values())run.abort();modelRuns.clear();for(const timer of timers.values())clearTimeout(timer);timers.clear();state.clear();db.close();}};
 }

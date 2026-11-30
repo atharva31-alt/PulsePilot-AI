@@ -2,7 +2,7 @@ import {useState} from 'react'
 import {TrueForgeRuntime} from './trueforge-settings'
 import {ArrowDownToLine,Check,ChevronRight,Clipboard,FileText,FlaskConical,GitBranch,RotateCcw,Search,ShieldCheck,X} from 'lucide-react'
 import {Badge,Chart,Countdown,Empty,Panel,Timeline} from './ui'
-import {clock,date,download,format,investigationMode,metricKeys,metricName,metricValue,type Incident,type Proposal,type Log,type Metrics,type Snapshot} from './model'
+import {approvalLabel,clock,date,download,format,investigationMode,metricKeys,metricName,metricValue,type Incident,type Proposal,type Log,type Metrics,type Snapshot} from './model'
 
 export function IncidentList({state,open,launch}:{state:Snapshot,open:(id:string)=>void,launch:()=>void}){
  const [severity,setSeverity]=useState('All severities')
@@ -60,7 +60,7 @@ export function Hypotheses({incident,evidence}:{incident:Incident,evidence:(id:s
  </div>}</Panel>
 }
 export function Audit({incident}:{incident:Incident}){
- return <Panel title="Approval audit trail">{!incident.audit.length?<Empty title="No decisions recorded"/>:<div className="panel-body">{incident.audit.map((a,n)=><div className="record" key={n}><div><strong>{format(a.action)}</strong><p>{a.note||a.proposalId}</p></div><small>{date(a.time)}</small></div>)}</div>}</Panel>
+ return <Panel title="Approval audit trail">{!incident.audit.length?<Empty title="No decisions recorded"/>:<div className="panel-body">{incident.audit.map((a,n)=><div className="record" key={n}><div><strong>{format(a.action)} · {approvalLabel(a.source)}</strong><p>{a.note||a.proposalId}</p>{a.approvalId&&<p>Approval <code>{a.approvalId}</code></p>}{a.decisionId&&<p>Decision <code>{a.decisionId}</code> · {a.decidedAt&&date(a.decidedAt)}</p>}</div><small>{date(a.time)}</small></div>)}</div>}</Panel>
 }
 export function Sandbox({incident}:{incident?:Incident}){
  if(!incident)return <Panel title="Isolated synthetic environment"><Empty title="No sandbox runs">A proposed remediation is required to start testing.</Empty></Panel>
@@ -81,10 +81,14 @@ export function Approvals({incidents,decide}:{incidents:Incident[],decide:(i:Inc
  const [busy,setBusy]=useState(false)
  const pending=incidents.filter((i):i is Incident&{proposal:Proposal,deadline:number}=>i.status==='awaiting_approval'&&!!i.proposal&&!!i.deadline)
  const audits=incidents.filter(i=>i.audit.length)
+ const submitting=incidents.filter(i=>i.status==='approving')
  return <>
-  {!pending.length&&<Panel title="Pending approvals"><Empty title="You're all caught up">Tested proposals appear here when an operator decision is required.</Empty></Panel>}
+  {submitting.map(i=><Panel key={i.id} title={i.title}><div className="panel-body" role="status">Verifying native decision · {i.nativeApproval?.approvalId}</div></Panel>)}
+  {!pending.length&&!submitting.length&&<Panel title="Pending approvals"><Empty title="You're all caught up">Tested proposals appear here when an operator decision is required.</Empty></Panel>}
   {pending.map(i=><Panel key={i.id} title={i.proposal.summary} action={<Countdown deadline={i.deadline}/>}>
    <div className="panel-body"><div className="inline"><Badge value={i.severity}/><code>{i.service}</code><span className="micro-label">Risk: {i.proposal.risk}</span></div>
+    <p><strong>{approvalLabel(i.approvalMode)}</strong>{i.nativeApproval?.approvalId&&<> · Pending · <code>{i.nativeApproval.approvalId}</code>{i.nativeApproval.requestedAt&&<> · {date(i.nativeApproval.requestedAt)}</>}</>}</p>
+    {i.proposal.key&&<p>Configuration <code>{i.proposal.key}</code> · <code>{i.evidence.configuration.current}</code> → <code>{i.proposal.value}</code></p>}
     <p>{i.root?.summary}</p>{i.proposal.source&&<div className="annotation"><strong>TrueForge recommendation</strong><span>{i.proposal.reason} {i.proposal.cautions}</span></div>}<div className="facts"><div><small>Expected impact</small><strong>{i.proposal.impact}</strong></div><div><small>Rollback policy</small><strong>{i.proposal.rollback}</strong></div><div><small>Estimated recovery</small><strong>{i.proposal.eta}</strong></div></div>
     <div className="tags">{i.proposal.references.map(id=><span key={id} className="micro-label">{id}</span>)}<details><summary>Supporting evidence</summary><pre>{JSON.stringify({configuration:i.evidence.configuration,metrics:i.evidence.metrics},null,2)}</pre></details></div>
     <p className="green">{i.sandbox.at(-1)?.tests.filter(t=>t.passed).length} sandbox checks passed</p>
@@ -142,7 +146,7 @@ export function Reports({incident}:{incident?:Incident}){
 }
 
 export type Preferences={speed:number,timeout:number,failure:string}
-export function Settings({preferences,setPreferences,theme,toggleTheme,reset,guide,token,investigationEnabled}:{preferences:Preferences,setPreferences:(p:Preferences)=>void,theme:string,toggleTheme:()=>void,reset:()=>void,guide:()=>void,token:string,investigationEnabled:boolean}){
+export function Settings({preferences,setPreferences,theme,toggleTheme,reset,guide,token,investigationEnabled,nativeApprovalStatus}:{preferences:Preferences,setPreferences:(p:Preferences)=>void,theme:string,toggleTheme:()=>void,reset:()=>void,guide:()=>void,token:string,investigationEnabled:boolean,nativeApprovalStatus?:Snapshot['nativeApprovalStatus']}){
  return <div className="dual"><Panel title="Simulation settings"><div className="panel-body settings">
   <label className="field">Simulation speed<select value={preferences.speed} onChange={e=>setPreferences({...preferences,speed:Number(e.target.value)})}><option value="0.45">Accelerated · 4 seconds</option><option value="1">Quick · ~10 seconds</option><option value="26">Presentation · ~3 minutes</option></select></label>
   <label className="field">Approval timeout (seconds)<input type="number" min="1" max="3600" value={preferences.timeout} onChange={e=>setPreferences({...preferences,timeout:Number(e.target.value)})}/></label>
@@ -150,7 +154,8 @@ export function Settings({preferences,setPreferences,theme,toggleTheme,reset,gui
   <div className="actions"><button className="button secondary" onClick={toggleTheme}>Switch to {theme==='dark'?'light':'dark'} mode</button><button className="button secondary" onClick={guide}>Demo guide <ChevronRight size={15}/></button></div>
   <button className="button secondary danger" onClick={reset}><RotateCcw size={15}/>Reset demo</button>
  </div></Panel><Panel title="TrueForge integration" action={<ShieldCheck size={17} className="muted"/>}><TrueForgeRuntime token={token} investigationEnabled={investigationEnabled}/><div className="panel-body">
- {['Tool Approval','Sub-Agents','Memory','Context Engineering','Tool registry and reusable skills','Sandboxed Code Execution'].map(s=><div className="record" key={s}><strong>{s}</strong><span className="micro-label">Local</span></div>)}
- <p className="muted">TrueForge-native capabilities are planned for subsequent phases.</p>
+ <div className="record"><strong>Tool Approval</strong><span className="micro-label">{nativeApprovalStatus==='verified'?'TrueForge verified':nativeApprovalStatus==='unverified'?'Native enabled · awaiting verification':'Local demo'}</span></div>
+ {['Sub-Agents','Memory','Context Engineering','Tool registry and reusable skills','Sandboxed Code Execution'].map(s=><div className="record" key={s}><strong>{s}</strong><span className="micro-label">Local</span></div>)}
+ <p className="muted">The other TrueForge-native capabilities are planned for subsequent phases.</p>
  </div></Panel></div>
 }

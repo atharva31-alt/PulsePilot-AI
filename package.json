@@ -13,7 +13,8 @@
     "build": "tsc --noEmit && vite build",
     "e2e": "playwright test",
     "mcp": "node server/mcp.js",
-    "benchmark:trueforge": "node scripts/benchmark-trueforge.js"
+    "benchmark:trueforge": "node scripts/benchmark-trueforge.js",
+    "register:trueforge-approval": "node scripts/register-native-approval.js"
   },
   "keywords": [],
   "author": "",
