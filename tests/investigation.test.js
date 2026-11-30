@@ -10,7 +10,7 @@ const configRead={name:'inspect_config',reason:'Compare the previous and active 
 const metricRead={name:'get_metrics',reason:'Measure the service impact against baseline.'};
 const logRead={name:'search_logs',query:'',reason:'Find the deployment and first errors.'};
 const fallbackRead={name:'read_log_file',reason:'Check the fallback log buffer.'};
-const records=context=>context.observations.flatMap(item=>item.records);
+const records=context=>context.records||context.observations.flatMap(item=>item.records);
 function assess(context){
  const observed=records(context);
  const config=observed.find(item=>item.id==='CFG-01');
@@ -31,6 +31,10 @@ function assess(context){
 function defaultResponse({task,context}){
  if(task==='plan')return {summary:'Compare logs, service metrics and deployment changes.',tools:[logRead,metricRead,configRead]};
  if(task==='assess'&&context.failures.some(item=>item.tool==='search_logs'))return {type:'follow_up',summary:'Log index failed. Inspect the fallback buffer.',tools:[fallbackRead]};
+ if(task==='conclude'){
+  const {type,remediation,alternatives,...finding}=assess(context);
+  return {...finding,strategy:remediation?.strategy??null,alternative:alternatives[0]?{cause:alternatives[0].cause,reference:alternatives[0].references[0]}:null};
+ }
  if(task==='report')return {summary:`Incident outcome: ${context.outcome}.`,remainingRisks:'Continue monitoring.',references:context.evidenceIds.slice(0,3)};
  return assess(context);
 }
@@ -40,7 +44,7 @@ function setup(t,handler=defaultResponse,budgetOptions){
   const request=JSON.parse(input);
   calls.push(request);
   assert.equal(signal.aborted,false);
-  assert.ok(timeoutMs<=30000);
+  assert.ok(timeoutMs<=45000);
   const output=await handler(request);
   if(output?.state)return output;
   return {state:'completed',content:JSON.stringify(output),model,sessionId:'s'+calls.length,turnId:'t'+calls.length};
@@ -133,7 +137,7 @@ for(const [name,handler,code] of [
   const {engine}=setup(t,handler);
   const incident=engine.create();
   await until(engine,()=>incident.status==='awaiting_approval');
-  assert.equal(incident.investigation.mode,'fallback');
+  assert.equal(incident.investigation.mode,incident.investigation.decisions.length?'hybrid':'fallback');
   assert.equal(incident.investigation.fallbackReason,code);
   assert.equal(incident.applied,undefined);
   assert.ok(!incident.root.references.includes('FAKE-01'));
@@ -164,16 +168,16 @@ test('a model cannot nominate a rollback for an unchanged observed setting',asyn
  assert.equal(incident.investigation.fallbackReason,'invalid_model_output');
  assert.equal(incident.applied,undefined);
  assert.equal(incident.audit.length,0);
- assert.ok(incident.sandbox.every(run=>!run.passed));
+ assert.equal(incident.proposal,undefined);
 });
 
 test('reasoning time budgets shrink near the deadline and reserve time for reporting',()=>{
- assert.deepEqual(reasoningBudget('plan',0),{remainingMs:120000,timeoutMs:30000});
- assert.deepEqual(reasoningBudget('assess',76000),{remainingMs:44000,timeoutMs:14000});
+ assert.deepEqual(reasoningBudget('plan',0),{remainingMs:120000,timeoutMs:22500});
+ assert.deepEqual(reasoningBudget('assess',76000),{remainingMs:44000,timeoutMs:5000});
  assert.deepEqual(reasoningBudget('conclude',90000),{remainingMs:30000,timeoutMs:0});
  assert.deepEqual(reasoningBudget('report',90000),{remainingMs:30000,timeoutMs:29000});
  assert.deepEqual(reasoningBudget('report',120000),{remainingMs:0,timeoutMs:0});
- assert.equal(reasoningBudget('plan',0,{callMs:45000}).timeoutMs,45000);
+ assert.equal(reasoningBudget('plan',0,{callMs:45000}).timeoutMs,33750);
 });
 
 test('an exhausted investigation budget records the skipped stage and preserves approval',async t=>{
@@ -194,11 +198,57 @@ test('timeout diagnostics survive deterministic fallback and retain the failed s
   :defaultResponse(request));
  const incident=engine.create();
  await until(engine,()=>incident.status==='awaiting_approval');
- assert.equal(incident.investigation.mode,'fallback');
+ assert.equal(incident.investigation.mode,'hybrid');
  const call=incident.investigation.modelCalls.at(-1);
  assert.equal(call.stage,'assess');
  assert.equal(call.status,'timeout');
  assert.equal(call.sessionId,'session-2');
  assert.equal(call.cancelRequest,'accepted');
  assert.ok(call.remainingMs<=call.budgetAtStartMs);
+});
+
+test('late conclusion timeout reuses validated reads and reports hybrid execution',async t=>{
+ const {engine,calls}=setup(t,request=>request.task==='conclude'?{state:'timeout'}:defaultResponse(request));
+ const incident=engine.create({failure:'tool'});
+ await until(engine,()=>incident.status==='awaiting_approval');
+ assert.equal(incident.investigation.mode,'hybrid');
+ assert.equal(incident.root.source,'Deterministic continuation');
+ assert.deepEqual(incident.nodes.flatMap(node=>node.tools).map(call=>call.name),[
+  'get_alert','search_logs','get_metrics','inspect_config','read_log_file'
+ ]);
+ assert.deepEqual(incident.investigation.decisions.map(item=>item.stage),['plan','assess']);
+ assert.ok(incident.root.references.includes('LOG-03'));
+ assert.equal(incident.applied,undefined);
+ assert.throws(()=>execute(incident,{tools:[]},'apply_remediation',{proposalId:incident.proposal.id}),/Approved/);
+ engine.decide(incident.id,{action:'approve',proposalId:incident.proposal.id});
+ await until(engine,()=>incident.report?.modelSummaryStatus==='generated');
+ assert.deepEqual(calls.map(call=>call.task),['plan','assess','conclude','report']);
+ assert.equal(incident.report.executionMode,'hybrid');
+ assert.equal(incident.status,'resolved');
+});
+
+test('duplicate follow-up evidence skips the conclusion call',async t=>{
+ const {engine,calls}=setup(t,request=>request.task==='assess'
+  ?{type:'follow_up',summary:'Check the fallback buffer.',tools:[fallbackRead]}:defaultResponse(request));
+ const incident=engine.create();
+ await until(engine,()=>incident.status==='awaiting_approval');
+ assert.equal(incident.investigation.fallbackReason,'no_new_evidence');
+ assert.deepEqual(calls.map(call=>call.task),['plan','assess']);
+ assert.equal(incident.nodes.flatMap(node=>node.tools).filter(call=>call.name==='search_logs').length,1);
+});
+
+test('compact conclusion still rejects unobserved evidence IDs',async t=>{
+ const {engine}=setup(t,request=>request.task==='conclude'
+  ?{...defaultResponse(request),supporting:['CFG-01','FAKE-01']}:defaultResponse(request));
+ const incident=engine.create({failure:'tool'});
+ await until(engine,()=>incident.status==='awaiting_approval');
+ assert.equal(incident.investigation.fallbackReason,'invalid_model_output');
+ assert.ok(!incident.root.references.includes('FAKE-01'));
+});
+
+test('live incident timing leaves room for an extended conclusion and report',()=>{
+ assert.equal(reasoningBudget('plan',0).timeoutMs,22500);
+ assert.equal(reasoningBudget('assess',6700).timeoutMs,30000);
+ assert.equal(reasoningBudget('conclude',26200).timeoutMs,45000);
+ assert.equal(reasoningBudget('report',85000).timeoutMs,30000);
 });

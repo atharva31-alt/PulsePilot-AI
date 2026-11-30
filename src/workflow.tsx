@@ -27,7 +27,7 @@ export function Workflow({incident}:{incident?:Incident}){
    {incident.investigation.modelCalls.map(call=><div className="record" key={call.stage}>
     <div><strong>{format(call.stage)} · {format(call.status)}</strong>
      <p>{call.phase&&<>{call.phase} · </>}{call.elapsedMs!=null&&<>{(call.elapsedMs/1000).toFixed(1)} s elapsed · </>}{(call.timeoutMs/1000).toFixed(1)} s timeout · {((call.remainingMs??call.budgetAtStartMs)/1000).toFixed(1)} s active budget {call.remainingMs==null?'at start':'remaining'}</p>
-     {call.turnElapsedMs!=null&&<p>Turn observed for {(call.turnElapsedMs/1000).toFixed(1)} s{call.thinkingLevel&&` · Gemini thinking: ${call.thinkingLevel}`}</p>}
+     {call.turnElapsedMs!=null&&<p>Turn observed for {(call.turnElapsedMs/1000).toFixed(1)} s{call.thinkingLevel&&` · Gemini thinking: ${call.thinkingLevel}`}{call.thinkingBudget!=null&&` · Gemini thinking budget: ${call.thinkingBudget} tokens`}</p>}
      {call.runtimeTurnMs!=null&&<p>TrueForge turn duration {(call.runtimeTurnMs/1000).toFixed(1)} s</p>}
      {call.cancelTrigger&&<p>Cancel request {call.cancelRequest} · {call.cancelTrigger}</p>}
      {call.runtimeCancellationReason&&<p>TrueForge reported: {call.runtimeCancellationReason}</p>}

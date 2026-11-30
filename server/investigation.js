@@ -19,13 +19,20 @@ const finding=z.strictObject({
 const revised=z.strictObject({type:z.literal('follow_up'),...plan.shape});
 const assess=z.discriminatedUnion('type',[finding,revised]);
 const report=z.strictObject({summary:text(520),remainingRisks:text(320),references:z.array(text(40)).max(10)});
-const schemas={plan,assess,conclude:finding,report};
+const conclusion=z.strictObject({
+ summary:text(260),status:finding.shape.status,
+ supporting:z.array(text(40)).max(6),contradicting:z.array(text(40)).max(6),
+ limitations:z.array(text(160)).max(2),
+ alternative:z.strictObject({cause:text(160),reference:text(40)}).nullable(),
+ strategy:z.enum(actions).nullable()
+});
+const schemas={plan,assess,conclude:conclusion,report};
 
 const assessmentRules='Qualify correlation, cite gathered IDs, and state limitations. For insufficient or contradictory findings use null remediation. A rollback requires citations for both the changed setting and independent supporting evidence.';
 const guidance={
  plan:'Choose 1–3 relevant reads. An empty search query lists indexed logs. Do not diagnose yet.',
- assess:'Return follow_up only if one more round of available reads could change the decision; otherwise assess. '+assessmentRules,
- conclude:'Return the final assessment. '+assessmentRules,
+ assess:'Use follow_up only to obtain missing or contradictory evidence. Never request a fallback log read just to repeat indexed logs. Otherwise assess. '+assessmentRules,
+ conclude:'Give a one-sentence conclusion. Cite the changed setting and independent evidence before choosing a strategy. Use null strategy if evidence is insufficient or contradictory.',
  report:'Summarize outcome and remaining risks from supplied facts, citing supplied IDs. Distinguish proposed from executed actions.'
 };
 const planShape='{summary:string,tools:[{name:available tool,reason:string,query:string only for search_logs}]}';
@@ -33,7 +40,7 @@ const findingShape='{type:"assessment",summary:string,status:probable|insufficie
 const shapes={
  plan:planShape,
  assess:findingShape+' or '+planShape.replace('{summary','{type:"follow_up",summary'),
- conclude:findingShape,
+ conclude:'{summary:string,status:probable|insufficient|contradictory,supporting:[ID],contradicting:[ID],limitations:[string],alternative:null|{cause:string,reference:ID},strategy:null|direct|staged|snapshot}',
  report:'{summary:string,remainingRisks:string,references:[ID]}'
 };
 const descriptions={
@@ -56,7 +63,11 @@ export function createInvestigation(runtime){
  return async(stage,context,{signal,timeoutMs})=>{
   const schema=schemas[stage];
   const {alert,availableTools}=context;
-  const data=stage==='plan'?{alert,availableTools}:stage==='conclude'?{...context,availableTools:undefined}:context;
+  const records=[...new Map((context.observations||[]).flatMap(item=>item.records).map(record=>[record.id,record])).values()];
+  const data=stage==='plan'?{alert,availableTools}:stage==='conclude'?{
+   service:alert.service,records,failedReads:context.failures.map(item=>item.tool),
+   strategies:Object.keys(context.allowedRemediations)
+  }:context;
   const input=JSON.stringify({task:stage,context:data});
   if(input.length>18000)throw new InvestigationFailure('context_limit');
   const response=await runtime.reason({
@@ -69,6 +80,12 @@ export function createInvestigation(runtime){
    if(response.content.length>8000)throw Error();
    parsed=schema.parse(JSON.parse(response.content));
   }catch{throw new InvestigationFailure('invalid_model_output',response.diagnostics);}
+  if(stage==='conclude'){
+   const {strategy,alternative,...fields}=parsed;
+   parsed={type:'assessment',...fields,
+    alternatives:alternative?[{cause:alternative.cause,references:[alternative.reference]}]:[],
+    remediation:strategy?{strategy,reason:safeStrategies[strategy],cautions:'Verify recovery in the sandbox before approval.',references:fields.supporting}:null};
+  }
   try{validate(stage,context,parsed);}
   catch(error){error.diagnostics={...response.diagnostics,phase:'output validation'};throw error;}
   return {output:parsed,model:response.model,sessionId:response.sessionId,turnId:response.turnId,diagnostics:response.diagnostics};

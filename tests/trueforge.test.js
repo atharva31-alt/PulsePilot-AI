@@ -186,3 +186,13 @@ test('TrueForge server timeout is recorded as reported and needs no client cance
  assert.equal(result.diagnostics.cancelRequest,undefined);
  assert.ok(!requests.some(request=>request.action===cancel));
 });
+
+test('numeric Gemini thinking budget is forwarded alone on native reasoning calls',async t=>{
+ const {adapter,requests}=await fixture(t,{env:{TRUEFORGE_GEMINI_THINKING_BUDGET:'1024'}});
+ const result=await adapter.reason({...reasoning,signal:new AbortController().signal});
+ assert.equal(result.state,'completed');
+ assert.equal(result.diagnostics.thinkingBudget,1024);
+ assert.deepEqual(requests[1].body.agent.spec.model.params,{thinking_config:{thinkingBudget:1024,includeThoughts:false}});
+ const conflicting=await fixture(t,{env:{TRUEFORGE_GEMINI_THINKING_BUDGET:'1024',TRUEFORGE_GEMINI_THINKING_LEVEL:'low'}});
+ assert.equal((await conflicting.adapter.check()).state,'invalid_configuration');
+});

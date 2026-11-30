@@ -26,6 +26,7 @@ const configSchema=z.object({
  token:z.string().optional(),
  model:modelName.optional(),
  geminiThinkingLevel:z.enum(['minimal','low','medium','high']).optional(),
+ geminiThinkingBudget:z.coerce.number().int().min(0).max(32768).optional(),
  timeoutMs:z.coerce.number().int().min(500).max(120000)
 });
 const failureMessages={
@@ -60,10 +61,12 @@ function options(env){
   token:env.TRUEFORGE_TOKEN?.trim()||undefined,
   model:env.TRUEFORGE_MODEL?.trim()||undefined,
   geminiThinkingLevel:env.TRUEFORGE_GEMINI_THINKING_LEVEL?.trim()||undefined,
+  geminiThinkingBudget:env.TRUEFORGE_GEMINI_THINKING_BUDGET?.trim()||undefined,
   timeoutMs:env.TRUEFORGE_TIMEOUT_MS??30000
  });
  if(!parsed.success)return null;
  const config=parsed.data;
+ if(config.geminiThinkingLevel&&config.geminiThinkingBudget!=null)return null;
  const url=new URL(config.url);
  const loopback=['localhost','127.0.0.1','[::1]'].includes(url.hostname);
  if(url.username||url.password||url.search||url.hash||(config.token&&url.protocol!=='https:'&&!loopback))return null;
@@ -131,12 +134,17 @@ export function createTrueForgeAdapter(env=process.env,{pollMs=500}={}){
    if(!config.model&&names.length>1)throw new RuntimeFailure('choose_model');
    if(!names.includes(model))throw new RuntimeFailure('model_not_found');
    diagnostics.model=model;
-   const thinkingLevel=reasoning&&model.startsWith('google-gemini/')?config.geminiThinkingLevel:undefined;
+   const nativeGemini=reasoning&&model.startsWith('google-gemini/');
+   const thinkingLevel=nativeGemini?config.geminiThinkingLevel:undefined;
+   const thinkingBudget=nativeGemini?config.geminiThinkingBudget:undefined;
    if(thinkingLevel)diagnostics.thinkingLevel=thinkingLevel;
+   if(thinkingBudget!=null)diagnostics.thinkingBudget=thinkingBudget;
+   const thinkingConfig=thinkingLevel?{thinkingLevel,includeThoughts:false}:
+    thinkingBudget!=null?{thinkingBudget,includeThoughts:false}:null;
    diagnostics.phase='session creation';
    const created=await request('/sessions',session,signal,{
     agent:{spec:{
-     model:{name:model,...(thinkingLevel?{params:{thinking_config:{thinkingLevel,includeThoughts:false}}}:{})},
+     model:{name:model,...(thinkingConfig?{params:{thinking_config:thinkingConfig}}:{})},
      instructions:reasoning?.instructions||'This is a connectivity test. Return the requested text exactly.',
      ...(reasoning?{response_format:{type:'json_object'}}:{}),
      config:{

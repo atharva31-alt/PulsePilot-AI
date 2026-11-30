@@ -8,6 +8,7 @@ import {createEngine} from './engine.js';
 import {scenarios} from './scenarios.js';
 import {localNarrator} from './local-model.js';
 import {createTrueForgeAdapter} from './trueforge.js';
+import {executionMode} from './reporting.js';
 import {createInvestigation} from './investigation.js';
 try{process.loadEnvFile();}catch(error){if(error.code!=='ENOENT')throw error;}
 const {values:cli}=parseArgs({options:{port:{type:'string'},host:{type:'string'},strictPort:{type:'boolean'}}});
@@ -65,6 +66,9 @@ app.get('/api/incidents/:id/report/:format',(req,res)=>{
  doc.moveDown().fontSize(23).fillColor('#17231e').text(report.title);
  doc.fontSize(10).text(`${report.id}  |  ${report.severity}  |  ${report.status}  |  ${report.service}`);
  const section=(title,value)=>{doc.moveDown().fontSize(13).text(title);doc.moveDown(.3).fontSize(10).text(value);};
+ const mode=report.executionMode||executionMode(report.investigation);
+ section('Execution mode',({ai_driven:'AI-driven investigation',hybrid:'Hybrid · AI and deterministic stages',deterministic:'Deterministic investigation'})[mode]);
+ if(report.investigation?.fallbackReason)section('Investigation continuation',report.investigation.fallbackReason.replaceAll('_',' '));
  section('Executive summary',report.summary);
  if(report.modelSummary)section(`TrueForge summary · ${report.model}`,`${report.modelSummary}\nEvidence: ${report.modelReferences.join(', ')}\nRemaining risks: ${report.modelRemainingRisks}`);
  if(report.modelSummaryStatus==='deterministic_fallback')section('Summary source','Deterministic fallback');

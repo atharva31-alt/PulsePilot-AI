@@ -8,8 +8,8 @@ import {analyze} from './agents/metrics-analyst.js';
 import {diagnose} from './agents/root-cause.js';
 import {propose,sandbox} from './agents/fix-test.js';
 import {execute} from './tools.js';
-import {compileReport} from './reporting.js';
-import {investigationContext,publicDiagnosis,readStages} from './investigation.js';
+import {compileReport,executionMode} from './reporting.js';
+import {InvestigationFailure,investigationContext,publicDiagnosis,readStages} from './investigation.js';
 import {reasoningBudget} from './reasoning-budget.js';
 
 export const stages=[
@@ -58,8 +58,10 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=
   i.status=status;i.closedAt=new Date().toISOString();
   i.timeline.push({id:randomUUID(),time:i.closedAt,message:summary,level:status==='resolved'?'success':'warning'});
   if(i.investigation)i.investigation.workflowMs=activeMs(i);
+  const run=modelRuns.get(i.id);
+  if(i.investigation?.mode==='trueforge'&&!run)i.investigation.mode='hybrid';
   i.report=compileReport(i,summary);
-  if(i.investigation?.mode==='trueforge'&&!modelRuns.has(i.id))i.report.modelSummaryStatus='deterministic_fallback';
+  if(['trueforge','hybrid'].includes(i.investigation?.mode))i.report.modelSummaryStatus=run?'pending':'deterministic_fallback';
   const record={id:i.id,title:i.title,scenario:i.scenario.id,service:i.service,severity:i.severity,synthetic:true,seeded:false,cause:i.root?.summary,successfulFix:status==='resolved'?i.proposal?.summary:null,attempts:i.sandbox,audit:i.audit,outcome:status,lessons:i.report.lessons};
   db.exec('BEGIN IMMEDIATE');
   try{
@@ -68,10 +70,7 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=
    db.exec('COMMIT');
   }catch(error){db.exec('ROLLBACK');throw error;}
   events.emit('change',i.id);
-  const run=modelRuns.get(i.id);
-  if(run&&i.investigation.mode==='trueforge'){
-   i.report.modelSummaryStatus='pending';
-   save(i);
+  if(i.report.modelSummaryStatus==='pending'){
    void summarize(i).finally(()=>modelRuns.delete(i.id));
   }else modelRuns.delete(i.id);
  }
@@ -145,12 +144,14 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=
    Object.assign(i.report,{modelSummary:output.summary,modelRemainingRisks:output.remainingRisks,modelReferences:output.references,model:modelName,modelSummaryStatus:'generated'});
   }catch(error){
    if(state.get(i.id)!==i)return;
+   i.investigation.mode='hybrid';
    i.report.modelSummaryStatus='deterministic_fallback';
    i.report.modelSummaryFailure=error.code||'model_error';
    event(i,'Report summary · deterministic fallback','warning');
   }
   i.investigation.reportReadyMs=activeMs(i);
   i.report.investigation={...i.investigation};
+  i.report.executionMode=executionMode(i.investigation);
   save(i);
  }
  async function investigateWithModel(i){
@@ -177,7 +178,6 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=
   };
   await step(i,0,{service:i.service},n=>orchestrate(n.title,execute(i,n,'get_alert')));
   const plan=await modelStep(1,'plan',context());
-  i.investigation.mode='trueforge';
   const groups=new Map();
   for(const entry of plan.tools){
    const index=readStages[entry.name];
@@ -189,16 +189,21 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=
    return {summary:results.map(item=>item.summary).join(' · '),references:results.flatMap(item=>item.references)};
   },true)));
   const assessmentContext=context();
-  const allowFollowUp=Object.keys(assessmentContext.availableTools).length>0&&reasoningBudget('conclude',activeMs(i),budgetOptions).timeoutMs>=10000;
+  const assessBudget=reasoningBudget('assess',activeMs(i),budgetOptions).timeoutMs;
+  const allowFollowUp=Object.keys(assessmentContext.availableTools).length>0&&reasoningBudget('conclude',activeMs(i)+assessBudget,budgetOptions).timeoutMs>=10000;
   const assessment=await modelStep(6,allowFollowUp?'assess':'conclude',assessmentContext);
   let finding=assessment;
   if(assessment.type==='follow_up'){
+   const seen=new Set(observations.flatMap(item=>item.records.map(record=>record.id)));
    await step(i,5,{plan:assessment},n=>{
     const results=assessment.tools.map(entry=>read(entry,n));
     return {summary:results.map(item=>item.summary).join(' · '),references:results.flatMap(item=>item.references)};
    },true);
+   if(!observations.some(item=>item.records.some(record=>!seen.has(record.id))))throw new InvestigationFailure('no_new_evidence');
+   if(reasoningBudget('conclude',activeMs(i),budgetOptions).timeoutMs<10000)throw new InvestigationFailure('time_budget');
    finding=await modelStep(6,'conclude',context());
   }
+  i.investigation.mode='trueforge';
   i.root=publicDiagnosis(finding,i.investigation.model);
   i.nodes[6].output={...i.root,summary:finding.summary};
   for(const index of [2,3,4,5]){
@@ -215,6 +220,7 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=
  }
  async function candidates(i,start){
   for(let index=start;index<3;index++){
+   if(index>0&&i.investigation?.mode==='trueforge')i.investigation.mode='hybrid';
    i.proposal=await step(i,7,{root:i.root.summary,candidate:index+1,feedback:i.audit.at(-1)?.note},()=>{
     const strategy=i.candidateOrder?.[index];
     const recommendation=index===0?i.modelRemediation:null;
@@ -244,33 +250,57 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=
   catch(error){
    if(state.get(i.id)!==i)return;
    if(!error.code)throw error;
-   i.investigation.mode='fallback';
+   i.investigation.mode=i.investigation.decisions.length?'hybrid':'fallback';
    i.investigation.fallbackReason=error.code;
-   event(i,`Deterministic fallback · ${error.code}`,'warning');
-   await investigateLocally(i);
+   event(i,`${i.investigation.mode==='hybrid'?'Deterministic continuation':'Deterministic fallback'} · ${error.code}`,'warning');
+   await investigateLocally(i,true);
   }
  }
- async function investigateLocally(i){
-  await step(i,0,{service:i.service},n=>orchestrate(n.title,execute(i,n,'get_alert')));
-  await step(i,1,{severity:i.severity},n=>orchestrate(n.title));
+ async function investigateLocally(i,resume=false){
+  const calls=resume?i.nodes.flatMap(node=>node.tools):[];
+  const saved=(...names)=>calls.filter(call=>call.status==='ok'&&names.includes(call.name));
+  const readLogs=saved('search_logs','read_log_file');
+  const savedLogs=triage([...new Map(readLogs.flatMap(call=>call.output).map(log=>[log.id,log])).values()],
+   !readLogs.some(call=>call.name==='search_logs')&&readLogs.some(call=>call.name==='read_log_file'));
+  const savedMetrics=saved('get_metrics').at(-1)?.output;
+  const savedConfiguration=saved('inspect_config').at(-1)?.output;
+  const source=i.investigation.mode==='hybrid'?'Deterministic continuation':null;
+  const resumedRead=(index,input,run)=>{
+   const previousTools=resume?i.nodes[index].tools:[];
+   return step(i,index,input,node=>{
+    node.tools.push(...previousTools);
+    return run(node);
+   });
+  };
+  if(i.nodes[0].status!=='completed')await step(i,0,{service:i.service},n=>orchestrate(n.title,execute(i,n,'get_alert')));
+  if(i.nodes[1].status!=='completed')await step(i,1,{severity:i.severity},n=>orchestrate(n.title));
+  if(source)event(i,`Reusing validated evidence · ${[...new Set([...savedLogs.references,savedMetrics?.id,savedConfiguration?.id].filter(Boolean))].join(', ')||'no stored reads'}`);
   const [logs,metrics]=await Promise.all([
-   step(i,2,{service:i.service,window:'Since last deployment'},n=>{
-    for(const query of [{query:''},{query:'',errorsOnly:true},{query:i.scenario.error,errorsOnly:true,after:i.evidence.configuration.deployedAt}]){
-     try{return triage(execute(i,n,'search_logs',query),false);}catch{continue;}
+   readLogs.length&&savedLogs.errors.length?savedLogs:resumedRead(2,{service:i.service,window:'Since last deployment'},n=>{
+    if(!resume||!calls.some(call=>call.name==='search_logs'&&call.status==='error')){
+     for(const query of [{query:''},{query:'',errorsOnly:true},{query:i.scenario.error,errorsOnly:true,after:i.evidence.configuration.deployedAt}]){
+      try{return triage(execute(i,n,'search_logs',query),false);}catch{continue;}
+     }
     }
-    return {...triage(execute(i,n,'read_log_file'),true),warning:'Log index unavailable after two retries. Fallback file contains partial evidence.'};
+    const previous=readLogs.find(call=>call.name==='read_log_file');
+    return {...triage(previous?.output||execute(i,n,'read_log_file'),true),warning:'Fallback file contains partial evidence.'};
    }),
-   step(i,3,{service:i.service,comparison:'Baseline versus incident'},n=>analyze(execute(i,n,'get_metrics')))
+   savedMetrics?analyze(savedMetrics):resumedRead(3,{service:i.service,comparison:'Baseline versus incident'},n=>analyze(execute(i,n,'get_metrics')))
   ]);
-  const configuration=await step(i,4,{service:i.service},n=>execute(i,n,'inspect_config'));
-  await step(i,5,{references:[...logs.references,configuration.id,...metrics.references]},n=>orchestrate(n.title));
+  const configuration=savedConfiguration||await resumedRead(4,{service:i.service},n=>execute(i,n,'inspect_config'));
+  if(i.nodes[5].status==='queued')await step(i,5,{references:[...logs.references,configuration.id,...metrics.references]},n=>orchestrate(n.title));
   const history=matches(i).map(({id,title,score,successfulFix})=>({id,title,score,successfulFix,influence:successfulFix?'Corroborated the signature and identified a historically successful candidate for testing.':'Corroborated the signature and supplied a prior unresolved outcome.'}));
-  i.root=await step(i,6,{logReferences:logs.references,configuration,metrics,memory:history},async()=>{
+  i.root=await step(i,6,{logReferences:logs.references,configuration,metrics,memory:history},async n=>{
+   if(source)n.source=source;
    const root=diagnose({scenario:i.scenario,configuration,logs,metrics,matches:history});
-   if(!narrate)return root;
+   if(!narrate||resume)return source?{...root,source,modelStatus:source}:root;
    try{return {...root,modelNote:await narrate({root,metrics}),modelStatus:'Local Ollama note'};}
    catch{return {...root,modelStatus:'Ollama unavailable · deterministic fallback'};}
   });
+  if(resume&&(configuration.current!==i.scenario.bad||!logs.errors.some(log=>log.message===i.scenario.error&&log.time>configuration.deployedAt))){
+   finalize(i,'escalated','Retained evidence does not support the synthetic rollback. Manual review required.');
+   return;
+  }
   await candidates(i,0);
  }
  async function recover(i){
@@ -284,7 +314,7 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=
    return {...afterRollback,first,rollback,summary:'Verification failed. Synthetic snapshot restored and rechecked.'};
   });
   if(!i.recovery.passed){finalize(i,'escalated',i.recovery.summary);return;}
-  if(i.investigation?.mode!=='trueforge')await step(i,12,{verification:i.recovery.summary},n=>orchestrate(n.title));
+  if(!['trueforge','hybrid'].includes(i.investigation?.mode))await step(i,12,{verification:i.recovery.summary},n=>orchestrate(n.title));
   finalize(i,'resolved','Recovery verified. Incident resolved.');
  }
  function create({scenario='checkout',speed=1,failure='none',timeout=180}={}){
@@ -364,6 +394,8 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=
   }else if(i.report?.modelSummaryStatus==='pending'){
    i.report.modelSummaryStatus='deterministic_fallback';
    i.report.modelSummaryFailure='server_restart';
+   if(i.investigation?.mode==='trueforge')i.investigation.mode='hybrid';
+   i.report.executionMode=executionMode(i.investigation);
    save(i);
   }
  }
