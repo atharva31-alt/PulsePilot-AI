@@ -2,7 +2,7 @@ import {useState} from 'react'
 import {TrueForgeRuntime} from './trueforge-settings'
 import {ArrowDownToLine,Check,ChevronRight,Clipboard,FileText,FlaskConical,GitBranch,RotateCcw,Search,ShieldCheck,X} from 'lucide-react'
 import {Badge,Chart,Countdown,Empty,Panel,Timeline} from './ui'
-import {clock,date,download,format,metricKeys,metricName,metricValue,type Incident,type Proposal,type Log,type Metrics,type Snapshot} from './model'
+import {clock,date,download,format,investigationMode,metricKeys,metricName,metricValue,type Incident,type Proposal,type Log,type Metrics,type Snapshot} from './model'
 
 export function IncidentList({state,open,launch}:{state:Snapshot,open:(id:string)=>void,launch:()=>void}){
  const [severity,setSeverity]=useState('All severities')
@@ -49,12 +49,13 @@ export function Observability({state,initial,notify}:{state:Snapshot,initial:str
 }
 export function Hypotheses({incident,evidence}:{incident:Incident,evidence:(id:string)=>void}){
  const root=incident.root
- return <Panel title="Root cause assessment" action={root&&<span className="micro-label">{root.confidence}% confidence</span>}>{!root?<Empty title="Diagnosis in progress"/>:<div className="panel-body">
+ return <Panel title="Root cause assessment" action={root&&<span className="micro-label">{root.confidence!=null?root.confidence+'% confidence':format(root.certainty||'unassessed')}</span>}>{!root?<Empty title="Diagnosis in progress"/>:<div className="panel-body">
   <strong>{root.summary}</strong>
   {root.modelStatus&&<div className="annotation"><strong>{root.modelStatus}</strong>{root.modelNote&&<span>{root.modelNote}</span>}</div>}
   <div className="tags">{root.references.map(id=><button className="button secondary small" key={id} onClick={()=>evidence(id)}>{id}</button>)}</div>
   {root.evidence?.map(item=><div className="record" key={item.id}><div><strong>{item.supports?'Supporting evidence':'Contradictory evidence'}</strong><p>{item.observation}</p></div><button className="button secondary small" onClick={()=>evidence(item.id)}>{item.id}</button></div>)}
-  {root.alternatives.map(a=><div className="record" key={a.cause}><div><strong>{a.cause}</strong><p>{a.evidence}</p></div><span>{a.confidence}%</span></div>)}
+  {root.limitations?.map(limitation=><p key={limitation}>{limitation}</p>)}
+  {root.alternatives.map(a=><div className="record" key={a.cause}><div><strong>{a.cause}</strong><p>{a.evidence}</p></div><span>{a.confidence!=null&&`${a.confidence}%`}</span></div>)}
   {root.memory.map(m=><div className="record" key={m.id}><div><strong>{m.title} · {m.id}</strong><p>{m.influence}</p></div><span>{m.score}% match</span></div>)}
  </div>}</Panel>
 }
@@ -84,7 +85,7 @@ export function Approvals({incidents,decide}:{incidents:Incident[],decide:(i:Inc
   {!pending.length&&<Panel title="Pending approvals"><Empty title="You're all caught up">Tested proposals appear here when an operator decision is required.</Empty></Panel>}
   {pending.map(i=><Panel key={i.id} title={i.proposal.summary} action={<Countdown deadline={i.deadline}/>}>
    <div className="panel-body"><div className="inline"><Badge value={i.severity}/><code>{i.service}</code><span className="micro-label">Risk: {i.proposal.risk}</span></div>
-    <p>{i.root?.summary}</p><div className="facts"><div><small>Expected impact</small><strong>{i.proposal.impact}</strong></div><div><small>Rollback policy</small><strong>{i.proposal.rollback}</strong></div><div><small>Estimated recovery</small><strong>{i.proposal.eta}</strong></div></div>
+    <p>{i.root?.summary}</p>{i.proposal.source&&<div className="annotation"><strong>TrueForge recommendation</strong><span>{i.proposal.reason} {i.proposal.cautions}</span></div>}<div className="facts"><div><small>Expected impact</small><strong>{i.proposal.impact}</strong></div><div><small>Rollback policy</small><strong>{i.proposal.rollback}</strong></div><div><small>Estimated recovery</small><strong>{i.proposal.eta}</strong></div></div>
     <div className="tags">{i.proposal.references.map(id=><span key={id} className="micro-label">{id}</span>)}<details><summary>Supporting evidence</summary><pre>{JSON.stringify({configuration:i.evidence.configuration,metrics:i.evidence.metrics},null,2)}</pre></details></div>
     <p className="green">{i.sandbox.at(-1)?.tests.filter(t=>t.passed).length} sandbox checks passed</p>
     <label className="field">Operator note<textarea placeholder="Add a decision note (optional)" value={notes[i.id]||''} maxLength={500} onChange={e=>setNotes({...notes,[i.id]:e.target.value})}/></label>
@@ -127,7 +128,11 @@ export function Reports({incident}:{incident?:Incident}){
  const endpoint='/api/incidents/'+incident.id+'/report/'
  return <div className="print-report"><Panel title={incident.title} action={<div className="actions"><a className="button secondary small" href={endpoint+'json'} download>JSON</a><button className="button secondary small" onClick={()=>window.print()}>Print</button><a className="button primary small" href={endpoint+'pdf'} download><ArrowDownToLine size={15}/>PDF</a></div>}>
   <div className="panel-body"><div className="inline"><FileText size={18}/><code>{incident.id}</code><Badge value={incident.severity}/><Badge value={incident.status}/></div><p>{report.summary}</p>
-  {incident.root&&<><h3>Probable root cause</h3><p>{incident.root.summary} ({incident.root.confidence}% confidence)</p></>}
+  {incident.investigation&&<p>{investigationMode(incident.investigation)} · {((incident.investigation.reportReadyMs??incident.investigation.workflowMs??0)/1000).toFixed(1)} s active · {(incident.investigation.approvalWaitMs/1000).toFixed(1)} s awaiting approval</p>}
+  {report.modelSummary&&<><h3>TrueForge summary · {report.model}</h3><p>{report.modelSummary}</p><p>{report.modelRemainingRisks}</p><p>Evidence {report.modelReferences?.join(', ')}</p></>}
+  {report.modelSummaryStatus==='pending'&&<p role="status">Generating TrueForge report summary…</p>}
+  {report.modelSummaryStatus==='deterministic_fallback'&&<p>Report summary · deterministic fallback</p>}
+  {incident.root&&<><h3>Probable root cause</h3><p>{incident.root.summary} ({incident.root.confidence!=null?incident.root.confidence+'% confidence':format(incident.root.certainty||'unassessed')})</p></>}
   <h3>Recovery and remediation</h3><p>{incident.proposal?.summary||'No proposal recorded'}. {report.executed?'Applied in simulation.':'No action applied.'} {report.rolledBack?'The synthetic snapshot was restored.':''}</p>
   <p>P95 {report.before.p95} → {report.after.p95} ms · Error rate {report.before.error}% → {report.after.error}%</p><p>{incident.recovery?.summary}</p>
   {incident.root?.modelNote&&<div className="annotation"><strong>Optional Ollama briefing</strong><span>{incident.root.modelNote}</span></div>}
@@ -137,14 +142,14 @@ export function Reports({incident}:{incident?:Incident}){
 }
 
 export type Preferences={speed:number,timeout:number,failure:string}
-export function Settings({preferences,setPreferences,theme,toggleTheme,reset,guide,token}:{preferences:Preferences,setPreferences:(p:Preferences)=>void,theme:string,toggleTheme:()=>void,reset:()=>void,guide:()=>void,token:string}){
+export function Settings({preferences,setPreferences,theme,toggleTheme,reset,guide,token,investigationEnabled}:{preferences:Preferences,setPreferences:(p:Preferences)=>void,theme:string,toggleTheme:()=>void,reset:()=>void,guide:()=>void,token:string,investigationEnabled:boolean}){
  return <div className="dual"><Panel title="Simulation settings"><div className="panel-body settings">
   <label className="field">Simulation speed<select value={preferences.speed} onChange={e=>setPreferences({...preferences,speed:Number(e.target.value)})}><option value="0.45">Accelerated · 4 seconds</option><option value="1">Quick · ~10 seconds</option><option value="26">Presentation · ~3 minutes</option></select></label>
   <label className="field">Approval timeout (seconds)<input type="number" min="1" max="3600" value={preferences.timeout} onChange={e=>setPreferences({...preferences,timeout:Number(e.target.value)})}/></label>
   <label className="field">Failure injection<select value={preferences.failure} onChange={e=>setPreferences({...preferences,failure:e.target.value})}><option value="none">No failure</option><option value="tool">Log tool unavailable</option><option value="candidate">First sandbox candidate fails</option><option value="sandbox">All sandbox candidates fail</option><option value="remediation">Post-remediation verification fails</option></select></label>
   <div className="actions"><button className="button secondary" onClick={toggleTheme}>Switch to {theme==='dark'?'light':'dark'} mode</button><button className="button secondary" onClick={guide}>Demo guide <ChevronRight size={15}/></button></div>
   <button className="button secondary danger" onClick={reset}><RotateCcw size={15}/>Reset demo</button>
- </div></Panel><Panel title="TrueForge integration" action={<ShieldCheck size={17} className="muted"/>}><TrueForgeRuntime token={token}/><div className="panel-body">
+ </div></Panel><Panel title="TrueForge integration" action={<ShieldCheck size={17} className="muted"/>}><TrueForgeRuntime token={token} investigationEnabled={investigationEnabled}/><div className="panel-body">
  {['Tool Approval','Sub-Agents','Memory','Context Engineering','Tool registry and reusable skills','Sandboxed Code Execution'].map(s=><div className="record" key={s}><strong>{s}</strong><span className="micro-label">Local</span></div>)}
  <p className="muted">TrueForge-native capabilities are planned for subsequent phases.</p>
  </div></Panel></div>

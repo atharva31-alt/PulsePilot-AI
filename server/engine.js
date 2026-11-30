@@ -9,6 +9,7 @@ import {diagnose} from './agents/root-cause.js';
 import {propose,sandbox} from './agents/fix-test.js';
 import {execute} from './tools.js';
 import {compileReport} from './reporting.js';
+import {investigationContext,publicDiagnosis,readStages} from './investigation.js';
 
 export const stages=[
  ['Alert received','Orchestrator'],['Investigation planning','Orchestrator'],['Log analysis','Log Detective'],['Metrics analysis','Metrics Analyst'],['Configuration inspection','Root Cause'],['Evidence correlation','Orchestrator'],['Root cause identification','Root Cause'],['Fix proposal','Fix and Test'],['Sandbox testing','Fix and Test'],['Human approval','Human operator'],['Remediation','Recovery and Verification'],['Recovery verification','Recovery and Verification'],['Report and memory update','Orchestrator']
@@ -16,13 +17,15 @@ export const stages=[
 const finished=['resolved','rejected','timed_out','escalated'];
 const seeds=scenarios.map((s,index)=>({id:`HIST-00${index+1}`,title:s.title,scenario:s.id,service:s.service,severity:s.severity,synthetic:true,seeded:true,cause:s.cause,successfulFix:s.fix,attempts:[],audit:[],outcome:'resolved',lessons:`Validate ${s.key} before deployment.`}));
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-export function createEngine(path=':memory:', baseDelay=650,narrate=null){
+export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=null){
  const db=new DatabaseSync(path);
  db.exec('PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS incidents(id TEXT PRIMARY KEY, data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS memory(id TEXT PRIMARY KEY, data TEXT NOT NULL);');
  const state=new Map(db.prepare('SELECT data FROM incidents ORDER BY rowid').all().map(row=>{const i=JSON.parse(row.data);return [i.id,i];}));
  const events=new EventEmitter();
  events.setMaxListeners(0);
  const timers=new Map();
+ const modelRuns=new Map();
+ const activeMs=i=>Math.max(0,Date.now()-Date.parse(i.createdAt)-(i.investigation?.approvalWaitMs||0));
  const memory=()=>[...db.prepare('SELECT data FROM memory ORDER BY rowid DESC').all().map(r=>JSON.parse(r.data)),...seeds];
  const matches=i=>memory().filter(m=>m.id!==i.id).map(m=>({...m,score:m.scenario===i.scenario?.id?100:m.service===i.service?70:m.severity===i.severity?25:0})).filter(m=>m.score>=70).sort((a,b)=>b.score-a.score).slice(0,4);
  function save(i){
@@ -37,9 +40,9 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null){
  async function step(i,index,input,run,instant=false){
   if(state.get(i.id)!==i)throw Error('Incident reset');
   const n=i.nodes[index];
-  Object.assign(n,{status:'running',start:Date.now(),input,output:null,tools:[],error:null,duration:null});
+  Object.assign(n,{status:'running',start:Date.now(),input,output:null,tools:[],error:null,duration:null,source:null,model:null});
   event(i,`${n.agent} · ${n.title}`);
-  if(!instant)await delay(baseDelay*i.speed);
+  if(!instant)await delay(baseDelay*(modelRuns.has(i.id)?Math.min(i.speed,1):i.speed));
   if(state.get(i.id)!==i)throw Error('Incident reset');
   try{
    const result=run(n);
@@ -53,7 +56,9 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null){
  function finalize(i,status,summary){
   i.status=status;i.closedAt=new Date().toISOString();
   i.timeline.push({id:randomUUID(),time:i.closedAt,message:summary,level:status==='resolved'?'success':'warning'});
+  if(i.investigation)i.investigation.workflowMs=activeMs(i);
   i.report=compileReport(i,summary);
+  if(i.investigation?.mode==='trueforge'&&!modelRuns.has(i.id))i.report.modelSummaryStatus='deterministic_fallback';
   const record={id:i.id,title:i.title,scenario:i.scenario.id,service:i.service,severity:i.severity,synthetic:true,seeded:false,cause:i.root?.summary,successfulFix:status==='resolved'?i.proposal?.summary:null,attempts:i.sandbox,audit:i.audit,outcome:status,lessons:i.report.lessons};
   db.exec('BEGIN IMMEDIATE');
   try{
@@ -62,6 +67,18 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null){
    db.exec('COMMIT');
   }catch(error){db.exec('ROLLBACK');throw error;}
   events.emit('change',i.id);
+  const run=modelRuns.get(i.id);
+  if(run&&i.investigation.mode==='trueforge'){
+   i.report.modelSummaryStatus='pending';
+   save(i);
+   void summarize(i).finally(()=>modelRuns.delete(i.id));
+  }else modelRuns.delete(i.id);
+ }
+ function endApprovalWait(i){
+  if(i.investigation&&i.approvalStartedAt!=null){
+   i.investigation.approvalWaitMs+=Math.max(0,Math.min(Date.now(),i.deadline)-i.approvalStartedAt);
+  }
+  delete i.approvalStartedAt;
  }
  function fail(i,error){
   if(state.get(i.id)===i&&!finished.includes(i.status))finalize(i,'escalated',error.message);
@@ -69,6 +86,7 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null){
  function expire(i){
   if(i.status==='awaiting_approval'&&state.get(i.id)===i){
    timers.delete(i.id);
+   endApprovalWait(i);
    i.audit.push({action:'timeout',time:new Date().toISOString(),proposalId:i.proposal.id});
    i.nodes[9].status='failed';i.nodes[9].error='Approval expired';
    finalize(i,'timed_out','Approval expired. No change was applied.');
@@ -78,14 +96,121 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null){
   clearTimeout(timers.get(i.id));
   timers.set(i.id,setTimeout(()=>expire(i),Math.max(0,i.deadline-Date.now())));
  }
+ async function model(i,stage,context){
+  const run=modelRuns.get(i.id);
+  const timeoutMs=Math.min(16000,80000-activeMs(i));
+  if(!run||timeoutMs<500)throw Object.assign(Error('Reasoning budget exhausted'),{code:'time_budget'});
+  const response=await reason(stage,context,{signal:run.signal,timeoutMs});
+  if(state.get(i.id)!==i)throw Error('Incident reset');
+  const {model,sessionId,turnId,output}=response;
+  i.investigation.model=model;
+  i.investigation.decisions.push({stage,model,sessionId,turnId,output});
+  event(i,`TrueForge response validated · ${stage}`);
+  return response;
+ }
+ async function summarize(i){
+  const context={
+   outcome:i.status,workflowSummary:i.report.summary,severity:i.severity,service:i.service,
+   diagnosis:i.root&&{summary:i.root.summary,certainty:i.root.certainty,limitations:i.root.limitations,references:i.root.references},
+   proposal:i.proposal&&{strategy:i.proposal.strategy,summary:i.proposal.summary,executed:!!i.applied,rolledBack:!!i.rolledBack},
+   decisions:i.audit.map(({action,time})=>({action,time})),
+   recovery:i.recovery&&{passed:i.recovery.passed,summary:i.recovery.summary},
+   metrics:{p95Ms:{before:i.report.before.p95,after:i.report.after.p95},errorPercent:{before:i.report.before.error,after:i.report.after.error}},
+   evidenceIds:i.root?.references||[]
+  };
+  try{
+   const {output,model:modelName}=await step(i,12,context,n=>model(i,'report',context).then(result=>{
+    n.source='TrueForge';
+    n.model=result.model;
+    return result;
+   }),true);
+   Object.assign(i.report,{modelSummary:output.summary,modelRemainingRisks:output.remainingRisks,modelReferences:output.references,model:modelName,modelSummaryStatus:'generated'});
+  }catch(error){
+   if(state.get(i.id)!==i)return;
+   i.report.modelSummaryStatus='deterministic_fallback';
+   i.report.modelSummaryFailure=error.code||'model_error';
+   event(i,'Report summary · deterministic fallback','warning');
+  }
+  i.investigation.reportReadyMs=activeMs(i);
+  i.report.investigation={...i.investigation};
+  save(i);
+ }
+ async function investigateWithModel(i){
+  const observations=[];
+  const failures=[];
+  const attempted=[];
+  const context=()=>investigationContext(i,observations,failures,attempted);
+  const modelStep=(index,stage,input)=>step(i,index,input,async n=>{
+   const result=await model(i,stage,input);
+   n.source='TrueForge';n.model=result.model;
+   return result.output;
+  },true);
+  const read=(entry,n)=>{
+   attempted.push(entry.name);
+   try{
+    const records=execute(i,n,entry.name,entry.name==='search_logs'?{query:entry.query}:{});
+    observations.push({tool:entry.name,records:Array.isArray(records)?records.slice(0,16):[records]});
+    return {summary:`${entry.name} completed`,references:(Array.isArray(records)?records:[records]).map(record=>record.id)};
+   }catch{
+    failures.push({tool:entry.name,error:'Synthetic read failed'});
+    event(i,`Investigation read failed · ${entry.name}`,'warning');
+    return {summary:`${entry.name} failed`,references:[]};
+   }
+  };
+  await step(i,0,{service:i.service},n=>orchestrate(n.title,execute(i,n,'get_alert')));
+  const plan=await modelStep(1,'plan',context());
+  i.investigation.mode='trueforge';
+  const groups=new Map();
+  for(const entry of plan.tools){
+   const index=readStages[entry.name];
+   if(!groups.has(index))groups.set(index,[]);
+   groups.get(index).push(entry);
+  }
+  await Promise.all([...groups].map(([index,entries])=>step(i,index,{tools:entries},n=>{
+   const results=entries.map(entry=>read(entry,n));
+   return {summary:results.map(item=>item.summary).join(' · '),references:results.flatMap(item=>item.references)};
+  },true)));
+  const assessment=await modelStep(6,'assess',context());
+  let finding=assessment;
+  if(assessment.type==='follow_up'){
+   await step(i,5,{plan:assessment},n=>{
+    const results=assessment.tools.map(entry=>read(entry,n));
+    return {summary:results.map(item=>item.summary).join(' · '),references:results.flatMap(item=>item.references)};
+   },true);
+   finding=await modelStep(6,'conclude',context());
+  }
+  i.root=publicDiagnosis(finding,i.investigation.model);
+  i.nodes[6].output={...i.root,summary:finding.summary};
+  for(const index of [2,3,4,5]){
+   if(i.nodes[index].status==='queued')Object.assign(i.nodes[index],{status:'skipped',output:{summary:'No read was selected for this stage.'}});
+  }
+  save(i);
+  if(!finding.remediation){
+   finalize(i,'escalated','No evidence-backed remediation was selected. Manual review required.');
+   return;
+  }
+  i.modelRemediation=finding.remediation;
+  i.candidateOrder=[finding.remediation.strategy,...['direct','staged','snapshot'].filter(name=>name!==finding.remediation.strategy)];
+  await candidates(i,0);
+ }
  async function candidates(i,start){
   for(let index=start;index<3;index++){
-   i.proposal=await step(i,7,{root:i.root.summary,candidate:index+1,feedback:i.audit.at(-1)?.note},()=>propose(i.scenario,index,randomUUID()));
+   i.proposal=await step(i,7,{root:i.root.summary,candidate:index+1,feedback:i.audit.at(-1)?.note},()=>{
+    const strategy=i.candidateOrder?.[index];
+    const recommendation=index===0?i.modelRemediation:null;
+    const proposal=propose(i.scenario,index,randomUUID(),strategy);
+    if(strategy)Object.assign(proposal,{
+     summary:`Restore previous ${i.evidence.configuration.key} · ${strategy}`,
+     key:i.evidence.configuration.key,value:i.evidence.configuration.previous
+    });
+    return recommendation?{...proposal,source:'TrueForge',reason:recommendation.reason,cautions:recommendation.cautions,references:recommendation.references}:proposal;
+   });
    const result=await step(i,8,{proposal:i.proposal.summary,baseline:i.evidence.metrics.baseline},()=>sandbox(i.proposal,i.scenario,i.evidence,i.failure==='sandbox'||(i.failure==='candidate'&&index===0)));
    i.sandbox.push(result);
    if(!result.passed){event(i,'Sandbox rejected the candidate','warning');continue;}
    i.status='awaiting_approval';
-   i.deadline=Date.now()+i.timeout*1000;
+   i.approvalStartedAt=Date.now();
+   i.deadline=i.approvalStartedAt+i.timeout*1000;
    Object.assign(i.nodes[9],{status:'waiting',start:Date.now(),input:{proposal:i.proposal.summary,deadline:new Date(i.deadline).toISOString()},output:null,duration:null});
    event(i,'Sandbox passed. Human approval requested.','warning');
    schedule(i);
@@ -94,6 +219,18 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null){
   finalize(i,'escalated','All available candidates failed safety checks or required reassessment. Escalated for manual review.');
  }
  async function investigate(i){
+  if(!modelRuns.has(i.id))return investigateLocally(i);
+  try{await investigateWithModel(i);}
+  catch(error){
+   if(state.get(i.id)!==i)return;
+   if(!error.code)throw error;
+   i.investigation.mode='fallback';
+   i.investigation.fallbackReason=error.code;
+   event(i,`Deterministic fallback · ${error.code}`,'warning');
+   await investigateLocally(i);
+  }
+ }
+ async function investigateLocally(i){
   await step(i,0,{service:i.service},n=>orchestrate(n.title,execute(i,n,'get_alert')));
   await step(i,1,{severity:i.severity},n=>orchestrate(n.title));
   const [logs,metrics]=await Promise.all([
@@ -127,7 +264,7 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null){
    return {...afterRollback,first,rollback,summary:'Verification failed. Synthetic snapshot restored and rechecked.'};
   });
   if(!i.recovery.passed){finalize(i,'escalated',i.recovery.summary);return;}
-  await step(i,12,{verification:i.recovery.summary},n=>orchestrate(n.title));
+  if(i.investigation?.mode!=='trueforge')await step(i,12,{verification:i.recovery.summary},n=>orchestrate(n.title));
   finalize(i,'resolved','Recovery verified. Incident resolved.');
  }
  function create({scenario='checkout',speed=1,failure='none',timeout=180}={}){
@@ -137,6 +274,8 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null){
   const now=Date.now();
   const records=evidence(s,now);
   const i={id:`INC-${randomUUID().slice(0,6).toUpperCase()}`,title:s.title,scenario:s,service:s.service,severity:s.severity,status:'investigating',speed,failure,timeout,createdAt:new Date(now).toISOString(),detectedAfterMs:1500,evidence:records,current:{...records.metrics.incident},liveConfiguration:s.bad,nodes:stages.map(([title,agent],id)=>({id,title,agent,status:'queued',tools:[]})),timeline:[],audit:[],sandbox:[]};
+  i.investigation={mode:reason?'pending':'deterministic',approvalWaitMs:0,decisions:[]};
+  if(reason)modelRuns.set(i.id,new AbortController());
   state.set(i.id,i);
   event(i,`${s.service} breached its service-level objective`,'critical');
   void investigate(i).catch(error=>fail(i,error));
@@ -148,8 +287,9 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null){
   if(i.status!=='awaiting_approval'||i.proposal.id!==proposalId)throw Error('Proposal is no longer pending');
   if(!['approve','reject','modify'].includes(action))throw Error('Invalid approval decision');
   if(Date.now()>=i.deadline){expire(i);throw Error('Approval expired');}
-  if(!i.sandbox.at(-1)?.passed)throw Error('Sandbox must pass');
+  if(!i.sandbox.at(-1)?.passed||i.sandbox.at(-1)?.proposal.id!==proposalId)throw Error('Sandbox must pass');
   clearTimeout(timers.get(id));timers.delete(id);
+  endApprovalWait(i);
   const decision={action,proposalId,note,time:new Date().toISOString()};
   i.audit.push(decision);
   Object.assign(i.nodes[9],{status:'completed',output:{summary:action,decision},duration:Date.now()-i.nodes[9].start});
@@ -185,11 +325,12 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null){
    if(since!==null)downtime+=now-Math.max(since,now-windowMs);
    return {name,status:incident&&incident.status!=='resolved'?(incident.severity==='CRITICAL'?'Critical':'Degraded'):'Operational',metrics:incident?.current||baseline,uptime:100*(1-downtime/windowMs)};
   });
-  return {incidents,services:health,memory:memory(),modelEnabled:!!narrate,latest:latest?.id,scenarios:scenarios.map(({id,title,service,severity})=>({id,title,service,severity})),baseline};
+  return {incidents,services:health,memory:memory(),modelEnabled:!!narrate,trueForgeInvestigationEnabled:!!reason,latest:latest?.id,scenarios:scenarios.map(({id,title,service,severity})=>({id,title,service,severity})),baseline};
  }
  function reset(){
   for(const timer of timers.values())clearTimeout(timer);
-  timers.clear();state.clear();db.exec('DELETE FROM incidents; DELETE FROM memory;');events.emit('change',null);
+  for(const run of modelRuns.values())run.abort();
+  modelRuns.clear();timers.clear();state.clear();db.exec('DELETE FROM incidents; DELETE FROM memory;');events.emit('change',null);
  }
  for(const i of state.values()){
   if(i.status==='awaiting_approval')schedule(i);
@@ -200,7 +341,11 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null){
     execute(i,node,'rollback_remediation',{proposalId:i.proposal.id});
    }
    finalize(i,'escalated','Server restarted during execution. Review the synthetic service state.');
+  }else if(i.report?.modelSummaryStatus==='pending'){
+   i.report.modelSummaryStatus='deterministic_fallback';
+   i.report.modelSummaryFailure='server_restart';
+   save(i);
   }
  }
- return {create,decide,snapshot,reset,events,get:id=>state.get(id),close(){for(const timer of timers.values())clearTimeout(timer);timers.clear();state.clear();db.close();}};
+ return {create,decide,snapshot,reset,events,get:id=>state.get(id),close(){for(const run of modelRuns.values())run.abort();modelRuns.clear();for(const timer of timers.values())clearTimeout(timer);timers.clear();state.clear();db.close();}};
 }

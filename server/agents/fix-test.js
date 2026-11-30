@@ -1,7 +1,6 @@
 const strategies=['direct','staged','snapshot'];
 
-export function propose(scenario,candidate,id){
- const strategy=strategies[candidate];
+export function propose(scenario,candidate,id,strategy=strategies[candidate]){
  const plan=strategy==='direct'
   ?'Restore the previous setting and reload the synthetic configuration.'
   :strategy==='staged'

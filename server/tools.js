@@ -21,7 +21,7 @@ export const registry={
 };
 function authorize(i,a){
  const decision=i.audit.at(-1);
- if(decision?.action!=='approve'||decision.proposalId!==a.proposalId||i.proposal?.id!==a.proposalId||!i.sandbox.at(-1)?.passed)throw Error('Approved, passing proposal required');
+ if(decision?.action!=='approve'||decision.proposalId!==a.proposalId||i.proposal?.id!==a.proposalId||!i.sandbox.at(-1)?.passed||i.sandbox.at(-1)?.proposal.id!==a.proposalId)throw Error('Approved, passing proposal required');
 }
 export function execute(i,node,name,input={}){
  const start=Date.now();

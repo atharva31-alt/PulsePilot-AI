@@ -9,7 +9,7 @@ const labels:Record<string,string>={
  model_not_found:'Configured model unavailable',choose_model:'Model selection required',request_error:'PulsePilot request failed'
 }
 
-export function TrueForgeRuntime({token}:{token:string}){
+export function TrueForgeRuntime({token,investigationEnabled}:{token:string,investigationEnabled:boolean}){
  const [connection,setConnection]=useState<RuntimeStatus>()
  const [invocation,setInvocation]=useState<RuntimeStatus>()
  const [busy,setBusy]=useState<'check'|'test'>()
@@ -64,6 +64,6 @@ export function TrueForgeRuntime({token}:{token:string}){
    <button className="button secondary" disabled={!!busy} onClick={()=>void request('check')}>Check connection</button>
    <button className="button secondary" disabled={!!busy||!token||connection?.state!=='reachable'} onClick={()=>void request('test')}>Run test agent</button>
   </div>
-  <p className="muted"><strong>Incident mode:</strong> Deterministic simulation (fallback). The test agent runs independently of the incident workflow.</p>
+  <p className="muted"><strong>Incident mode:</strong> {investigationEnabled?'TrueForge investigation with deterministic fallback.':'Deterministic simulation (fallback).'} The test agent runs independently of the incident workflow.</p>
  </section>
 }

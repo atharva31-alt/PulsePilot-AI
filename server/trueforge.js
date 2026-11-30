@@ -33,8 +33,8 @@ const failureMessages={
  timeout:'The TrueForge request timed out.',
  protocol_error:'The runtime response did not match the supported TrueForge API.',
  runtime_error:'TrueForge could not complete the request.',
- model_error:'The TrueForge model did not complete the test turn. Check the turn in TrueForge.',
- action_required:'The test turn requested an action and could not finish.',
+ model_error:'The TrueForge model did not return a usable response. Check the turn in TrueForge.',
+ action_required:'The TrueForge turn requested an action and could not finish.',
  no_model:'TrueForge has no configured models.',
  model_not_found:'The configured model was not found in TrueForge.',
  choose_model:'Multiple models are available. Set TRUEFORGE_MODEL to the desired model name.'
@@ -110,8 +110,9 @@ export function createTrueForgeAdapter(env=process.env,{pollMs=500}={}){
   }catch(error){return errorResult(error,signal);}
  }
 
- async function invoke(){
-  const signal=AbortSignal.timeout(config.timeoutMs);
+ async function invoke(reasoning){
+  const timeout=AbortSignal.timeout(reasoning?Math.min(config.timeoutMs,reasoning.timeoutMs):config.timeoutMs);
+  const signal=reasoning?AbortSignal.any([timeout,reasoning.signal]):timeout;
   let sessionPath;
   let started=false;
   let terminal=false;
@@ -126,20 +127,21 @@ export function createTrueForgeAdapter(env=process.env,{pollMs=500}={}){
    const created=await request('/sessions',session,signal,{
     agent:{spec:{
      model:{name:model},
-     instructions:'This is a connectivity test. Return the requested text exactly.',
+     instructions:reasoning?.instructions||'This is a connectivity test. Return the requested text exactly.',
+     ...(reasoning?{response_format:{type:'json_object'}}:{}),
      config:{
       sandbox:{enabled:false},web_search:{enabled:false},dynamic_sub_agents:{enabled:false},
       ask_user_questions:{enabled:false},generative_ui:{enabled:false},iteration_limit:1
      },
      mcp_servers:[],skills:[]
     }},
-    metadata:{source:'pulsepilot-ai',purpose:'runtime-check'}
+    metadata:{source:'pulsepilot-ai',purpose:reasoning?.stage||'runtime-check'}
    });
    const sessionId=created.data.id;
    sessionPath='/sessions/'+encodeURIComponent(sessionId);
    started=true;
    let {data:current}=await request(sessionPath+'/turns',turn,signal,{
-    stream:false,input:[{type:'user.message',content:'Reply with exactly '+marker}]
+    stream:false,input:[{type:'user.message',content:reasoning?.input||'Reply with exactly '+marker}]
    });
    const turnId=current.id;
    while(current.state.status==='running'){
@@ -156,13 +158,13 @@ export function createTrueForgeAdapter(env=process.env,{pollMs=500}={}){
    if(state.status==='cancelled')throw new RuntimeFailure('model_error');
    const output=state.output;
    const content=typeof output?.content==='string'?output.content:output?.content?.filter(part=>part.type==='text').map(part=>part.text).join('');
-   if(state.status!=='done'||output?.thread_id!=='main'||output.refusal||output.tool_calls?.length||content?.trim()!==marker)throw new RuntimeFailure('model_error');
-   status=result('verified',{message:'The test agent completed a TrueForge turn and returned the expected response.',model,sessionId,turnId});
+   if(state.status!=='done'||output?.thread_id!=='main'||output.refusal||output.tool_calls?.length||!content?.trim()||(!reasoning&&content.trim()!==marker))throw new RuntimeFailure('model_error');
+   status=reasoning?{state:'completed',model,sessionId,turnId,content}:result('verified',{message:'The test agent completed a TrueForge turn and returned the expected response.',model,sessionId,turnId});
   }catch(error){
    status=errorResult(error,signal);
    if(status.state==='rate_limited'){
     status.retryAfterSeconds??=30;
-    retryAt=Date.now()+status.retryAfterSeconds*1000;
+    retryAt=Math.max(retryAt,Date.now()+status.retryAfterSeconds*1000);
    }
   }finally{
    if(started&&!terminal&&sessionPath)await request(sessionPath+'/cancel',z.unknown(),AbortSignal.timeout(1000),{}).catch(()=>{});
@@ -179,5 +181,11 @@ export function createTrueForgeAdapter(env=process.env,{pollMs=500}={}){
   try{return await activeTest;}finally{activeTest=undefined;}
  }
 
- return {check,test};
+ async function reason({stage,instructions,input,timeoutMs,signal}){
+  const unavailable=configStatus();
+  if(unavailable)return unavailable;
+  if(Date.now()<retryAt)return errorResult(new RuntimeFailure('rate_limited',Math.ceil((retryAt-Date.now())/1000)));
+  return invoke({stage,instructions,input,timeoutMs,signal});
+ }
+ return {check,test,reason};
 }

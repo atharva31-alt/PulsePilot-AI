@@ -1,0 +1,167 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {createEngine} from '../server/engine.js';
+import {createInvestigation} from '../server/investigation.js';
+import {execute} from '../server/tools.js';
+
+const model='google-gemini/test-double';
+const configRead={name:'inspect_config',reason:'Compare the previous and active settings.'};
+const metricRead={name:'get_metrics',reason:'Measure the service impact against baseline.'};
+const logRead={name:'search_logs',query:'',reason:'Find the deployment and first errors.'};
+const fallbackRead={name:'read_log_file',reason:'Check the fallback log buffer.'};
+const records=context=>context.observations.flatMap(item=>item.records);
+function assess(context){
+ const observed=records(context);
+ const config=observed.find(item=>item.id==='CFG-01');
+ const metric=observed.find(item=>item.id==='MET-01');
+ const error=observed.find(item=>item.level==='ERROR');
+ if(!config||!metric||!error||config.current===config.previous){
+  return {type:'assessment',summary:'Available records do not support a configuration rollback.',
+   status:config&&config.current===config.previous?'contradictory':'insufficient',supporting:error?[error.id]:[],
+   contradicting:config?[config.id]:[],limitations:['No changed setting corroborates the observed impact.'],
+   alternatives:[],remediation:null};
+ }
+ return {type:'assessment',summary:`The active ${config.key} setting changed before observed degradation.`,
+  status:'probable',supporting:[config.id,metric.id,error.id],contradicting:[],limitations:['Timing alone does not establish causation.'],
+  alternatives:[{cause:'An independent traffic or dependency issue remains possible.',references:[metric.id]}],
+  remediation:{strategy:'snapshot',reason:'Restore the previous observed setting.',cautions:'Verify health before declaring recovery.',references:[config.id,metric.id]}};
+}
+
+function defaultResponse({task,context}){
+ if(task==='plan')return {summary:'Compare logs, service metrics and deployment changes.',tools:[logRead,metricRead,configRead]};
+ if(task==='assess'&&context.failures.some(item=>item.tool==='search_logs'))return {type:'follow_up',summary:'Log index failed. Inspect the fallback buffer.',tools:[fallbackRead]};
+ if(task==='report')return {summary:`Incident outcome: ${context.outcome}.`,remainingRisks:'Continue monitoring.',references:context.evidenceIds.slice(0,3)};
+ return assess(context);
+}
+function setup(t,handler=defaultResponse){
+ const calls=[];
+ const runtime={async reason({input,signal,timeoutMs}){
+  const request=JSON.parse(input);
+  calls.push(request);
+  assert.equal(signal.aborted,false);
+  assert.ok(timeoutMs<=16000);
+  const output=await handler(request);
+  if(output?.state)return output;
+  return {state:'completed',content:JSON.stringify(output),model,sessionId:'s'+calls.length,turnId:'t'+calls.length};
+ }};
+ const engine=createEngine(':memory:',2,null,createInvestigation(runtime));
+ t.after(()=>engine.close());
+ return {engine,calls};
+}
+function until(engine,predicate){
+ return new Promise((resolve,reject)=>{
+  const watch=()=>{if(predicate()){clearTimeout(timer);engine.events.off('change',watch);resolve();}};
+  const timer=setTimeout(()=>{engine.events.off('change',watch);reject(Error('Workflow state did not arrive'));},2500);
+  engine.events.on('change',watch);watch();
+ });
+}
+
+for(const scenario of ['checkout','database','memory','cache','payment']){
+ test(`model-assisted investigation follows observed evidence for ${scenario}`,async t=>{
+  const {engine,calls}=setup(t);
+  const incident=engine.create({scenario});
+  await until(engine,()=>incident.status==='awaiting_approval');
+  assert.equal(incident.investigation.mode,'trueforge');
+  assert.equal(incident.root.model,model);
+  assert.equal(incident.root.confidence,undefined);
+  assert.ok(incident.root.summary.includes(incident.evidence.configuration.key));
+  assert.equal(incident.proposal.strategy,'snapshot');
+  assert.equal(incident.proposal.value,incident.evidence.configuration.previous);
+  assert.equal(incident.applied,undefined);
+  assert.throws(()=>execute(incident,{tools:[]},'apply_remediation',{proposalId:incident.proposal.id}),/Approved/);
+  assert.throws(()=>engine.decide(incident.id,{action:'approve',proposalId:'wrong'}),/no longer pending/);
+  await new Promise(resolve=>setTimeout(resolve,10));
+  engine.decide(incident.id,{action:'approve',proposalId:incident.proposal.id});
+  await until(engine,()=>incident.report?.modelSummaryStatus==='generated');
+  assert.equal(incident.status,'resolved');
+  assert.ok(incident.investigation.approvalWaitMs>=5);
+  assert.ok(incident.investigation.reportReadyMs<120000);
+  assert.equal(incident.report.model,model);
+  assert.deepEqual(calls.map(call=>call.task),['plan','assess','report']);
+  const sent=JSON.stringify(calls.slice(0,2));
+  assert.ok(!sent.includes(incident.scenario.cause));
+  assert.ok(!sent.includes('confidence"'));
+  assert.ok(!Object.hasOwn(calls[0].context,'scenario'));
+ });
+}
+
+test('changed evidence for the same scenario changes the assessment and withholds remediation',async t=>{
+ const {engine}=setup(t);
+ const incident=engine.create();
+ incident.evidence.configuration.current=incident.evidence.configuration.previous;
+ await until(engine,()=>incident.report?.modelSummaryStatus==='generated');
+ assert.equal(incident.status,'escalated');
+ assert.equal(incident.root.certainty,'contradictory');
+ assert.equal(incident.proposal,undefined);
+ assert.equal(incident.root.evidence.find(item=>item.id==='CFG-01').supports,false);
+});
+
+test('a failed log read triggers one model-selected fallback instead of repeating the failed tool',async t=>{
+ const {engine,calls}=setup(t);
+ const incident=engine.create({failure:'tool'});
+ await until(engine,()=>incident.status==='awaiting_approval');
+ assert.equal(incident.nodes[2].tools[0].status,'error');
+ assert.equal(incident.nodes[5].tools[0].name,'read_log_file');
+ assert.deepEqual(calls.map(call=>call.task),['plan','assess','conclude']);
+ assert.deepEqual(calls[1].context.failures,[{tool:'search_logs',error:'Synthetic read failed'}]);
+ assert.equal(calls[1].context.availableTools.search_logs,undefined);
+ assert.ok(incident.root.references.includes('LOG-03'));
+});
+
+test('model-selected reads and validated sandbox failures never grant approval',async t=>{
+ const {engine}=setup(t,request=>request.task==='plan'
+  ?{summary:'Use the fallback buffer directly.',tools:[fallbackRead,metricRead,configRead]}:defaultResponse(request));
+ const incident=engine.create({failure:'sandbox'});
+ await until(engine,()=>incident.report?.modelSummaryStatus==='generated');
+ assert.deepEqual(incident.nodes[2].tools.map(call=>call.name),['read_log_file']);
+ assert.deepEqual(incident.sandbox.map(result=>result.proposal.strategy),['snapshot','direct','staged']);
+ assert.ok(incident.sandbox.every(result=>!result.passed));
+ assert.equal(incident.status,'escalated');
+ assert.equal(incident.audit.length,0);
+});
+
+for(const [name,handler,code] of [
+ ['invented evidence',request=>request.task==='assess'?{...assess(request.context),supporting:['FAKE-01']}:defaultResponse(request),'invalid_model_output'],
+ ['invented confidence',request=>request.task==='assess'?{...assess(request.context),confidence:99}:defaultResponse(request),'invalid_model_output'],
+ ['unrestricted operation',request=>request.task==='plan'?{summary:'Execute a shell command',tools:[{name:'exec',reason:'Run command'}]}:defaultResponse(request),'invalid_model_output'],
+ ['rate limit',()=>({state:'rate_limited'}),'rate_limited'],
+ ['timeout',()=>({state:'timeout'}),'timeout'],
+ ['runtime unavailable',()=>({state:'unreachable'}),'unreachable']
+]){
+ test(`safe deterministic fallback after ${name}`,async t=>{
+  const {engine}=setup(t,handler);
+  const incident=engine.create();
+  await until(engine,()=>incident.status==='awaiting_approval');
+  assert.equal(incident.investigation.mode,'fallback');
+  assert.equal(incident.investigation.fallbackReason,code);
+  assert.equal(incident.applied,undefined);
+  assert.ok(!incident.root.references.includes('FAKE-01'));
+ });
+}
+
+test('a malformed model report preserves the deterministic report and recovery facts',async t=>{
+ const {engine}=setup(t,request=>request.task==='report'
+  ?{summary:'Bad claim',remainingRisks:'None',references:['FAKE-01']}:defaultResponse(request));
+ const incident=engine.create();
+ await until(engine,()=>incident.status==='awaiting_approval');
+ engine.decide(incident.id,{action:'reject',proposalId:incident.proposal.id});
+ await until(engine,()=>incident.report?.modelSummaryStatus==='deterministic_fallback');
+ assert.equal(incident.report.executed,false);
+ assert.equal(incident.report.audit[0].action,'reject');
+ assert.equal(incident.report.modelSummary,undefined);
+});
+
+test('a model cannot nominate a rollback for an unchanged observed setting',async t=>{
+ const {engine}=setup(t,request=>request.task==='assess'
+  ?{type:'assessment',summary:'Restore the setting.',status:'probable',supporting:['CFG-01','MET-01'],
+    contradicting:[],limitations:[],alternatives:[],
+    remediation:{strategy:'direct',reason:'Rollback',cautions:'Check health',references:['CFG-01','MET-01']}}
+  :defaultResponse(request));
+ const incident=engine.create();
+ incident.evidence.configuration.current=incident.evidence.configuration.previous;
+ await until(engine,()=>incident.status==='escalated');
+ assert.equal(incident.investigation.fallbackReason,'invalid_model_output');
+ assert.equal(incident.applied,undefined);
+ assert.equal(incident.audit.length,0);
+ assert.ok(incident.sandbox.every(run=>!run.passed));
+});

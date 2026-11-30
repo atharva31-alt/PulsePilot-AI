@@ -5,8 +5,9 @@ export function compileReport(i, summary){
   proposal:i.proposal,executed:!!i.applied,rolledBack:!!i.rolledBack,audit:i.audit,
   sandbox:i.sandbox,before:i.evidence.metrics.incident,after:i.current,
   recovery:i.recovery||null,timeline:i.timeline,
+  investigation:i.investigation,
   remainingRisks:i.status==='resolved'?'Monitor for recurrence after the next deployment.':'The service remains affected and requires manual review.',
-  lessons:`Validate ${i.scenario.key} before deploying.`,
+  lessons:i.root?.source==='TrueForge'?'Review the cited evidence and remaining uncertainties before the next deployment.':`Validate ${i.scenario.key} before deploying.`,
   nextSteps:['Add a configuration validation check to CI','Review the synthetic service metrics after the next deployment']
  };
 }

@@ -3,7 +3,7 @@ import {Background,Controls,Handle,Position,ReactFlow,type NodeProps,type Node} 
 import {Bot,CodeXml,GitBranch} from 'lucide-react'
 import '@xyflow/react/dist/style.css'
 import {Badge,Empty,Panel,Timeline} from './ui'
-import type {AgentNode,Incident} from './model'
+import {investigationMode,type AgentNode,type Incident} from './model'
 
 const positions=[[0,66],[232,66],[464,0],[464,132],[696,66],[928,66],[928,286],[696,286],[464,286],[232,286],[0,286],[0,450],[232,450]]
 const pairs=[[0,1],[1,2],[1,3],[2,4],[3,4],[4,5],[5,6],[6,7],[7,8],[8,9],[9,10],[10,11],[11,12]]
@@ -21,9 +21,12 @@ export function Workflow({incident}:{incident?:Incident}){
  const edges=pairs.map(([source,target])=>({id:`${source}-${target}`,source:String(source),target:String(target),type:'smoothstep',animated:incident.nodes[target].status==='running',style:{stroke:incident.nodes[source].status==='completed'?'#a9d762':'#586052',strokeWidth:2}}))
  const node=incident.nodes[selected]
  return <><Panel title={incident.title} action={<Badge value={incident.status}/>}>
+  <div className="annotation" role="status"><strong>{investigationMode(incident.investigation)}</strong>{incident.investigation?.model&&<code>{incident.investigation.model}</code>}{incident.investigation?.fallbackReason&&<span>{incident.investigation.fallbackReason.replaceAll('_',' ')}</span>}</div>
   <div className="flow" aria-label="Agent execution graph"><ReactFlow nodes={nodes} edges={edges} nodeTypes={nodeTypes} onNodeClick={(_e,n)=>setSelected(Number(n.id))} fitView fitViewOptions={{maxZoom:1,padding:.14}} minZoom={.15} maxZoom={1.5} nodesConnectable={false}><Background gap={19}/><Controls showInteractive={false}/></ReactFlow></div><div className="stage-strip" aria-label="Select workflow stage">{incident.nodes.map(n=><button key={n.id} type="button" onClick={()=>setSelected(n.id)} aria-pressed={selected===n.id} title={n.title}><span className={'stage-dot '+n.status}/>{n.title}</button>)}</div>
  </Panel><div className="dual"><Panel title="Agent inspection" action={<CodeXml size={18} className="muted"/>}>
   <div className="panel-body"><label className="field">Stage<select value={selected} onChange={e=>setSelected(Number(e.target.value))}>{incident.nodes.map(n=><option key={n.id} value={n.id}>{n.title}</option>)}</select></label><div className="inline"><Badge value={node.status}/><span className="muted">{node.agent} · {node.tools.length} tool calls {node.duration!=null&&` · ${node.duration} ms`}</span></div>
+  {node.source&&<p className="muted">{node.source} · {node.model}</p>}
+  {(incident.investigation?.decisions.length??0)>0&&<details><summary>TrueForge decisions</summary>{incident.investigation?.decisions.map(item=><div key={item.turnId}><strong>{item.stage} · {item.model}</strong><pre>{JSON.stringify(item.output,null,2)}</pre></div>)}</details>}
   <p>{node.output?.summary||node.error||'Execution details appear as the workflow runs.'}</p><details open><summary>Context input</summary><pre>{JSON.stringify(node.input??{},null,2)}</pre></details><details><summary>Structured output and evidence</summary><pre>{JSON.stringify(node.output??{},null,2)}</pre></details><details><summary>Tool calls, errors and retries</summary><pre>{JSON.stringify(node.tools,null,2)}</pre></details></div>
  </Panel><Panel title="Live event stream" action={<GitBranch size={17} className="muted"/>}><Timeline events={incident.timeline}/></Panel></div><Panel title="Agent performance"><div className="panel-body">{[...new Set(incident.nodes.filter(n=>n.agent!=='Human operator').map(n=>n.agent))].map(agent=>{const assigned=incident.nodes.filter(n=>n.agent===agent);const completed=assigned.filter(n=>n.status==='completed');return <div className="record" key={agent}><strong>{agent}</strong><small>{completed.length}/{assigned.length} stages · {assigned.reduce((sum,n)=>sum+n.tools.length,0)} calls · {assigned.reduce((sum,n)=>sum+(n.duration||0),0).toLocaleString()} ms</small></div>})}</div></Panel></>
 }

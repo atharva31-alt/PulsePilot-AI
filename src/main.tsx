@@ -117,7 +117,7 @@ function App(){
    case 'Sandbox':content=<><div className="view-toolbar">{pick(state.incidents,selected?.id)}</div><Sandbox incident={selected}/></>;break
    case 'Incident Memory':content=<MemoryScreen key={route} state={state} initial={args.get('search')||''}/>;break
    case 'Reports':content=<><div className="view-toolbar">{pick(state.incidents.filter(i=>i.report),report?.id)}</div><Reports incident={report}/></>;break
-   case 'Settings':content=<Settings token={token} preferences={preferences} setPreferences={setPreferences} theme={theme} toggleTheme={toggleTheme} reset={()=>setPopover('reset')} guide={()=>setPopover('guide')}/>;break
+   case 'Settings':content=<Settings token={token} investigationEnabled={!!state.trueForgeInvestigationEnabled} preferences={preferences} setPreferences={setPreferences} theme={theme} toggleTheme={toggleTheme} reset={()=>setPopover('reset')} guide={()=>setPopover('guide')}/>;break
    default:content=<Overview state={state} go={go} open={open}/>
   }
  }
@@ -134,7 +134,7 @@ function App(){
     <div className="top-actions"><button className="command" onClick={()=>{setQuery('');setPopover('command')}} aria-label="Open command palette"><Search size={16}/><span>Search anything…</span><kbd><Command size={11}/> K</kbd></button><span className="top-divider"/><button className="icon-button bell" aria-label="Notifications" onClick={()=>{setPopover('notifications');setSeen(events.length)}}><Bell size={19}/>{events.length>seen&&<i/>}</button><button className="icon-button" aria-label="Toggle color theme" onClick={toggleTheme}>{theme==='dark'?<Sun size={19}/>:<Moon size={19}/>}</button><button className="avatar" title="About PulsePilot AI" onClick={()=>setPopover('guide')}>YU</button></div>
    </header>
    <main>
-    <div className="page-head"><div><div className="page-kicker"><span className={'status-dot '+(connected?'':'offline')}/>{connected?'CONNECTED':'CONNECTING'} <span> / </span> {state?.modelEnabled?'SIMULATION + OLLAMA BRIEFING':'SIMULATION MODE'}</div><h1>{path==='incident'?'Incident detail':page[0]==='Overview'?'Operations overview':page[0]}</h1><p>{path==='incident'?'Inspect evidence, agent activity, and remediation.':page[2]}</p></div>
+    <div className="page-head"><div><div className="page-kicker"><span className={'status-dot '+(connected?'':'offline')}/>{connected?'CONNECTED':'CONNECTING'} <span> / </span> {state?.trueForgeInvestigationEnabled?'TRUEFORGE INVESTIGATION + SIMULATION':state?.modelEnabled?'SIMULATION + OLLAMA BRIEFING':'SIMULATION MODE'}</div><h1>{path==='incident'?'Incident detail':page[0]==='Overview'?'Operations overview':page[0]}</h1><p>{path==='incident'?'Inspect evidence, agent activity, and remediation.':page[2]}</p></div>
      <div className="header-actions">{path==='incident'&&<button className="button secondary" onClick={()=>go('Incidents')}><ChevronLeft size={16}/>Incidents</button>}<button className="button primary launch" onClick={showLaunch} disabled={!state}><Zap size={17}/>Simulate Incident</button></div>
     </div>
     {loadError?<div className="panel panel-body"><p role="alert">{loadError}</p><button className="button secondary" onClick={()=>setRetry(retry+1)}>Reconnect</button></div>:!state?<div className="skeletons" aria-label="Loading dashboard"><div/><div/><div/></div>:<motion.div className="page-content" key={path} initial={reduced?false:{opacity:.75,y:4}} animate={{opacity:1,y:0}} transition={{duration:.16}}>{content}</motion.div>}
