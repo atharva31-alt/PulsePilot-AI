@@ -117,7 +117,7 @@ function App(){
    case 'Sandbox':content=<><div className="view-toolbar">{pick(state.incidents,selected?.id)}</div><Sandbox incident={selected}/></>;break
    case 'Incident Memory':content=<MemoryScreen key={route} state={state} initial={args.get('search')||''}/>;break
    case 'Reports':content=<><div className="view-toolbar">{pick(state.incidents.filter(i=>i.report),report?.id)}</div><Reports incident={report}/></>;break
-   case 'Settings':content=<Settings preferences={preferences} setPreferences={setPreferences} theme={theme} toggleTheme={toggleTheme} reset={()=>setPopover('reset')} guide={()=>setPopover('guide')}/>;break
+   case 'Settings':content=<Settings token={token} preferences={preferences} setPreferences={setPreferences} theme={theme} toggleTheme={toggleTheme} reset={()=>setPopover('reset')} guide={()=>setPopover('guide')}/>;break
    default:content=<Overview state={state} go={go} open={open}/>
   }
  }

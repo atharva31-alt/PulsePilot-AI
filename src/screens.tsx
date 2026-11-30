@@ -1,4 +1,5 @@
 import {useState} from 'react'
+import {TrueForgeRuntime} from './trueforge-settings'
 import {ArrowDownToLine,Check,ChevronRight,Clipboard,FileText,FlaskConical,GitBranch,RotateCcw,Search,ShieldCheck,X} from 'lucide-react'
 import {Badge,Chart,Countdown,Empty,Panel,Timeline} from './ui'
 import {clock,date,download,format,metricKeys,metricName,metricValue,type Incident,type Proposal,type Log,type Metrics,type Snapshot} from './model'
@@ -136,15 +137,15 @@ export function Reports({incident}:{incident?:Incident}){
 }
 
 export type Preferences={speed:number,timeout:number,failure:string}
-export function Settings({preferences,setPreferences,theme,toggleTheme,reset,guide}:{preferences:Preferences,setPreferences:(p:Preferences)=>void,theme:string,toggleTheme:()=>void,reset:()=>void,guide:()=>void}){
+export function Settings({preferences,setPreferences,theme,toggleTheme,reset,guide,token}:{preferences:Preferences,setPreferences:(p:Preferences)=>void,theme:string,toggleTheme:()=>void,reset:()=>void,guide:()=>void,token:string}){
  return <div className="dual"><Panel title="Simulation settings"><div className="panel-body settings">
   <label className="field">Simulation speed<select value={preferences.speed} onChange={e=>setPreferences({...preferences,speed:Number(e.target.value)})}><option value="0.45">Accelerated · 4 seconds</option><option value="1">Quick · ~10 seconds</option><option value="26">Presentation · ~3 minutes</option></select></label>
   <label className="field">Approval timeout (seconds)<input type="number" min="1" max="3600" value={preferences.timeout} onChange={e=>setPreferences({...preferences,timeout:Number(e.target.value)})}/></label>
   <label className="field">Failure injection<select value={preferences.failure} onChange={e=>setPreferences({...preferences,failure:e.target.value})}><option value="none">No failure</option><option value="tool">Log tool unavailable</option><option value="candidate">First sandbox candidate fails</option><option value="sandbox">All sandbox candidates fail</option><option value="remediation">Post-remediation verification fails</option></select></label>
   <div className="actions"><button className="button secondary" onClick={toggleTheme}>Switch to {theme==='dark'?'light':'dark'} mode</button><button className="button secondary" onClick={guide}>Demo guide <ChevronRight size={15}/></button></div>
   <button className="button secondary danger" onClick={reset}><RotateCcw size={15}/>Reset demo</button>
- </div></Panel><Panel title="TrueForge capabilities" action={<ShieldCheck size={17} className="muted"/>}><div className="panel-body">
+ </div></Panel><Panel title="TrueForge integration" action={<ShieldCheck size={17} className="muted"/>}><TrueForgeRuntime token={token}/><div className="panel-body">
  {['Tool Approval','Sub-Agents','Memory','Context Engineering','Tool registry and reusable skills','Sandboxed Code Execution'].map(s=><div className="record" key={s}><strong>{s}</strong><span className="micro-label">Local</span></div>)}
- <p className="muted">External TrueForge integration is pending. Sandbox tests execute allowlisted JavaScript functions over isolated synthetic snapshots.</p>
+ <p className="muted">TrueForge-native capabilities are planned for subsequent phases.</p>
  </div></Panel></div>
 }

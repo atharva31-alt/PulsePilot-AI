@@ -1,0 +1,130 @@
+import assert from 'node:assert/strict';
+import {createServer} from 'node:http';
+import {once} from 'node:events';
+import {test} from 'node:test';
+import {createTrueForgeAdapter} from '../server/trueforge.js';
+
+const model='google-gemini/gemini-test';
+const token='test-runtime-token';
+const marker='PULSEPILOT_TRUEFORGE_OK';
+const who={data:{type:'default',tenant_id:'default',subject:{id:'tester',type:'user'},roles:[]}};
+const response=(status,fields={})=>({data:{id:'turn-1',session_id:'session-1',state:{status,...fields}}});
+const done=response('done',{output:{type:'model.message',thread_id:'main',content:marker},required_actions:[]});
+
+async function fixture(t,options={}){
+ const requests=[];
+ const server=createServer(async(req,res)=>{
+  let content='';
+  for await(const chunk of req)content+=chunk;
+  const action=req.method+' '+req.url;
+  requests.push({action,authorization:req.headers.authorization,body:content?JSON.parse(content):undefined});
+  const override=options.responses?.[action];
+  if(override?.hang)return;
+  let data=override?.data;
+  if(data===undefined)switch(action){
+   case 'GET /api/v1/auth/me':data=who;break;
+   case 'GET /api/v1/models':data={data:[{name:model}]};break;
+   case 'POST /api/v1/sessions':data={data:{id:'session-1'}};break;
+   case 'POST /api/v1/sessions/session-1/turns':data=response('running');break;
+   case 'GET /api/v1/sessions/session-1/turns/turn-1':data=done;break;
+   case 'POST /api/v1/sessions/session-1/cancel':data={};break;
+   default:res.writeHead(404);res.end();return;
+  }
+  res.writeHead(override?.status||200,{'Content-Type':'application/json',...override?.headers});
+  res.end(JSON.stringify(data));
+ });
+ server.listen(0,'127.0.0.1');
+ await once(server,'listening');
+ t.after(()=>{server.closeAllConnections();server.close();});
+ const baseUrl='http://127.0.0.1:'+server.address().port;
+ const adapter=createTrueForgeAdapter({
+  TRUEFORGE_ENABLED:'true',TRUEFORGE_BASE_URL:baseUrl,TRUEFORGE_TIMEOUT_MS:'1500',...options.env
+ },{pollMs:10});
+ return {adapter,requests};
+}
+
+test('TrueForge identity check uses optional Bearer authentication and no paid turn',async t=>{
+ const {adapter,requests}=await fixture(t,{env:{TRUEFORGE_TOKEN:token}});
+ const status=await adapter.check();
+ assert.equal(status.state,'reachable');
+ assert.deepEqual(requests,[{action:'GET /api/v1/auth/me',authorization:'Bearer '+token,body:undefined}]);
+ assert.ok(!JSON.stringify(status).includes(token));
+});
+
+test('TrueForge invocation discovers the configured model, creates a session and polls one turn',async t=>{
+ const {adapter,requests}=await fixture(t);
+ const [status,overlap]=await Promise.all([adapter.test(),adapter.test()]);
+ assert.equal(status.state,'verified');
+ assert.deepEqual(status,overlap);
+ assert.equal(status.model,model);
+ assert.equal(status.sessionId,'session-1');
+ assert.deepEqual(requests.map(r=>r.action),[
+  'GET /api/v1/models','POST /api/v1/sessions','POST /api/v1/sessions/session-1/turns','GET /api/v1/sessions/session-1/turns/turn-1'
+ ]);
+ const {spec}=requests[1].body.agent;
+ assert.deepEqual(spec.model,{name:model});
+ assert.deepEqual(spec.mcp_servers,[]);
+ assert.deepEqual(spec.skills,[]);
+ assert.equal(spec.config.sandbox.enabled,false);
+ assert.deepEqual(requests[2].body,{stream:false,input:[{type:'user.message',content:'Reply with exactly '+marker}]});
+ assert.ok(requests.every(r=>r.authorization===undefined));
+});
+
+test('TrueForge model selection is explicit when multiple models are configured',async t=>{
+ const responses={'GET /api/v1/models':{data:{data:[{name:model},{name:'other/second'}]}}};
+ const unselected=await fixture(t,{responses});
+ assert.equal((await unselected.adapter.test()).state,'choose_model');
+ assert.equal(unselected.requests.length,1);
+ const selected=await fixture(t,{responses,env:{TRUEFORGE_MODEL:model}});
+ assert.equal((await selected.adapter.test()).state,'verified');
+ const unknown=await fixture(t,{responses,env:{TRUEFORGE_MODEL:'other/missing'}});
+ assert.equal((await unknown.adapter.test()).state,'model_not_found');
+});
+
+test('TrueForge returns clean status when disabled, misconfigured, unreachable or unauthorized',async t=>{
+ assert.equal((await createTrueForgeAdapter({}).check()).state,'disabled');
+ assert.equal((await createTrueForgeAdapter({TRUEFORGE_ENABLED:'true',TRUEFORGE_BASE_URL:'http://example.com',TRUEFORGE_TOKEN:token}).check()).state,'invalid_configuration');
+ const guarded=await fixture(t,{responses:{'GET /api/v1/auth/me':{status:401,data:{error:token}}}});
+ const rejected=await guarded.adapter.check();
+ assert.equal(rejected.state,'unauthorized');
+ assert.ok(!JSON.stringify(rejected).includes(token));
+ const socket=createServer();
+ socket.listen(0,'127.0.0.1');
+ await once(socket,'listening');
+ const port=socket.address().port;
+ await new Promise(resolve=>socket.close(resolve));
+ assert.equal((await createTrueForgeAdapter({TRUEFORGE_ENABLED:'true',TRUEFORGE_BASE_URL:'http://127.0.0.1:'+port}).check()).state,'unreachable');
+});
+
+test('TrueForge timeout cancels the running probe session',async t=>{
+ const path='GET /api/v1/sessions/session-1/turns/turn-1';
+ const {adapter,requests}=await fixture(t,{responses:{[path]:{hang:true}},env:{TRUEFORGE_TIMEOUT_MS:'500'}});
+ assert.equal((await adapter.test()).state,'timeout');
+ assert.equal(requests.at(-1).action,'POST /api/v1/sessions/session-1/cancel');
+});
+
+test('TrueForge rate limits are reported without duplicate provider invocations',async t=>{
+ const action='GET /api/v1/models';
+ const {adapter,requests}=await fixture(t,{responses:{[action]:{status:429,data:{},headers:{'Retry-After':'9'}}}});
+ const status=await adapter.test();
+ assert.equal(status.state,'rate_limited');
+ assert.equal(status.retryAfterSeconds,9);
+ assert.equal((await adapter.test()).state,'rate_limited');
+ assert.equal(requests.length,1);
+});
+
+test('TrueForge never verifies failed, paused, or invalid model output',async t=>{
+ const action='GET /api/v1/sessions/session-1/turns/turn-1';
+ for(const [expected,data] of [
+  ['model_error',response('error',{message:'Secret provider error '+token})],
+  ['rate_limited',response('error',{message:'provider returned 429'})],
+  ['action_required',response('paused')],
+  ['model_error',response('done',{output:{type:'model.message',thread_id:'main',content:'Unrelated text'}})],
+  ['protocol_error',{data:{unexpected:true}}]
+ ]){
+  const {adapter}=await fixture(t,{responses:{[action]:{data}}});
+  const status=await adapter.test();
+  assert.equal(status.state,expected);
+  assert.ok(!JSON.stringify(status).includes(token));
+ }
+});

@@ -5,6 +5,8 @@ Base URL is `http://localhost:5173`. JSON mutations require `Content-Type: appli
 | Method and path | Result |
 | --- | --- |
 | GET `/api/state` | Incident, service, memory, baseline and scenario snapshots plus session token |
+| GET `/api/trueforge/status` | Checks runtime identity and returns a sanitized connection status |
+| POST `/api/trueforge/test` | Runs a fixed probe with an empty JSON body. Requires the PulsePilot mutation token and returns a sanitized outcome |
 | GET `/api/events` | SSE snapshots on workflow changes, with heartbeat comments |
 | POST `/api/incidents` | Creates an incident and starts investigation, returning its ID |
 | POST `/api/incidents/:id/approval` | Records `approve`, `reject`, or `modify` for a specific proposal |

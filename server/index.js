@@ -7,6 +7,7 @@ import PDFDocument from 'pdfkit';
 import {createEngine} from './engine.js';
 import {scenarios} from './scenarios.js';
 import {localNarrator} from './local-model.js';
+import {createTrueForgeAdapter} from './trueforge.js';
 try{process.loadEnvFile();}catch(error){if(error.code!=='ENOENT')throw error;}
 const {values:cli}=parseArgs({options:{port:{type:'string'},host:{type:'string'},strictPort:{type:'boolean'}}});
 const port=Number(cli.port||process.env.PORT||5173);
@@ -15,6 +16,7 @@ const database=process.env.PULSE_DB||'data/pulsepilot.sqlite';
 mkdirSync('data',{recursive:true});
 const engine=createEngine(database,650,localNarrator(process.env.OLLAMA_MODEL));
 const app=express();
+const trueforge=createTrueForgeAdapter();
 const token=randomUUID();
 app.disable('x-powered-by');
 app.use(express.json({limit:'16kb'}));
@@ -22,6 +24,11 @@ app.use('/api',(req,res,next)=>{
  res.set('Cache-Control','no-store');
  if(req.method==='POST'&&(req.get('X-Pulse-Token')!==token||!req.is('application/json')))return res.status(403).json({error:'Invalid simulation session'});
  next();
+});
+app.get('/api/trueforge/status',async(_req,res)=>res.json(await trueforge.check()));
+app.post('/api/trueforge/test',async(req,res)=>{
+ if(!z.strictObject({}).safeParse(req.body).success)return res.status(400).json({error:'The runtime test takes no input'});
+ res.json(await trueforge.test());
 });
 app.get('/api/state',(_req,res)=>res.json({...engine.snapshot(),token}));
 app.get('/api/events',(req,res)=>{

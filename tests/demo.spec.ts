@@ -78,6 +78,10 @@ test('navigation, command palette, observability filters, and theme',async({page
   await navigate(page,name)
   await expect(page.getByRole('heading',{name:heading,exact:true})).toBeVisible()
  }
+ const runtime=page.getByRole('region',{name:'TrueForge runtime'})
+ await expect(runtime.getByText('Disabled',{exact:true})).toBeVisible()
+ await expect(runtime.getByText(/Deterministic simulation/)).toBeVisible()
+ await expect(runtime.getByRole('button',{name:'Run test agent'})).toBeDisabled()
  await page.getByRole('button',{name:'Open command palette'}).click()
  await page.getByRole('textbox',{name:'Search commands'}).fill('approval')
  await page.getByRole('dialog').getByRole('button',{name:'Approval Center'}).click()
