@@ -12,7 +12,8 @@
     "start": "node server/index.js",
     "build": "tsc --noEmit && vite build",
     "e2e": "playwright test",
-    "mcp": "node server/mcp.js"
+    "mcp": "node server/mcp.js",
+    "benchmark:trueforge": "node scripts/benchmark-trueforge.js"
   },
   "keywords": [],
   "author": "",

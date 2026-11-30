@@ -196,3 +196,16 @@ test('numeric Gemini thinking budget is forwarded alone on native reasoning call
  const conflicting=await fixture(t,{env:{TRUEFORGE_GEMINI_THINKING_BUDGET:'1024',TRUEFORGE_GEMINI_THINKING_LEVEL:'low'}});
  assert.equal((await conflicting.adapter.check()).state,'invalid_configuration');
 });
+
+test('reasoning benchmark can request a TrueForge JSON schema and retain measured usage',async t=>{
+ const measured=structuredClone(done);
+ measured.data.state.metrics={total_input_tokens:120,total_output_tokens:57,total_reasoning_tokens:12};
+ const {adapter,requests}=await fixture(t,{env:{TRUEFORGE_REASONING_FORMAT:'json_schema'},responses:{[polling]:{data:measured}}});
+ const schema={type:'object',properties:{summary:{type:'string'}}};
+ const result=await adapter.reason({...reasoning,schema,signal:new AbortController().signal});
+ assert.equal(result.state,'completed');
+ assert.deepEqual(requests[1].body.agent.spec.response_format,{type:'json_schema',json_schema:{name:'investigation_plan',schema}});
+ assert.deepEqual(result.diagnostics.usage,measured.data.state.metrics);
+ assert.ok(result.diagnostics.promptBytes>0);
+ assert.ok(result.diagnostics.sessionCreationMs>=0);
+});

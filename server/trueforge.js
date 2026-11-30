@@ -11,6 +11,9 @@ const turn=z.object({data:z.object({id,session_id:id,created_at:z.string().optio
  status:z.enum(['running','done','error','paused','cancelled']),
  message:z.string().optional(),
  completed_at:z.string().optional(),
+ metrics:z.object({
+  total_input_tokens:z.number().optional(),total_output_tokens:z.number().optional(),total_reasoning_tokens:z.number().optional()
+ }).optional(),
  reason:z.enum(['server-execution-timeout','client-cancelled','cancelled-for-next-turn','abandoned']).optional(),
  required_actions:z.array(z.unknown()).optional(),
  output:z.object({
@@ -25,6 +28,7 @@ const configSchema=z.object({
  url:z.url({protocol:/^https?$/}),
  token:z.string().optional(),
  model:modelName.optional(),
+ reasoningFormat:z.enum(['json_object','json_schema']),
  geminiThinkingLevel:z.enum(['minimal','low','medium','high']).optional(),
  geminiThinkingBudget:z.coerce.number().int().min(0).max(32768).optional(),
  timeoutMs:z.coerce.number().int().min(500).max(120000)
@@ -60,6 +64,7 @@ function options(env){
   url:env.TRUEFORGE_BASE_URL||'http://localhost:8790',
   token:env.TRUEFORGE_TOKEN?.trim()||undefined,
   model:env.TRUEFORGE_MODEL?.trim()||undefined,
+  reasoningFormat:env.TRUEFORGE_REASONING_FORMAT||'json_object',
   geminiThinkingLevel:env.TRUEFORGE_GEMINI_THINKING_LEVEL?.trim()||undefined,
   geminiThinkingBudget:env.TRUEFORGE_GEMINI_THINKING_BUDGET?.trim()||undefined,
   timeoutMs:env.TRUEFORGE_TIMEOUT_MS??30000
@@ -121,13 +126,16 @@ export function createTrueForgeAdapter(env=process.env,{pollMs=500}={}){
  async function invoke(reasoning){
   const timeout=AbortSignal.timeout(reasoning?.timeoutMs??config.timeoutMs);
   const signal=reasoning?AbortSignal.any([timeout,reasoning.signal]):timeout;
+  const startedAt=performance.now();
   const diagnostics={phase:'model discovery'};
+  if(reasoning)Object.assign(diagnostics,{responseFormat:config.reasoningFormat,promptBytes:Buffer.byteLength(reasoning.instructions)+Buffer.byteLength(reasoning.input)});
   let sessionPath;
   let turnStartedAt;
   let terminal=false;
   let status;
   try{
    const {data}=await request('/models',catalog,signal);
+   diagnostics.discoveryMs=Math.round(performance.now()-startedAt);
    const names=[...new Set(data.map(model=>model.name))];
    if(!names.length)throw new RuntimeFailure('no_model');
    const model=config.model||names[0];
@@ -142,11 +150,15 @@ export function createTrueForgeAdapter(env=process.env,{pollMs=500}={}){
    const thinkingConfig=thinkingLevel?{thinkingLevel,includeThoughts:false}:
     thinkingBudget!=null?{thinkingBudget,includeThoughts:false}:null;
    diagnostics.phase='session creation';
+   const sessionStartedAt=performance.now();
+   const responseFormat=config.reasoningFormat==='json_schema'&&reasoning?.schema
+    ?{type:'json_schema',json_schema:{name:reasoning.stage.replaceAll('-','_'),schema:reasoning.schema}}
+    :{type:'json_object'};
    const created=await request('/sessions',session,signal,{
     agent:{spec:{
      model:{name:model,...(thinkingConfig?{params:{thinking_config:thinkingConfig}}:{})},
      instructions:reasoning?.instructions||'This is a connectivity test. Return the requested text exactly.',
-     ...(reasoning?{response_format:{type:'json_object'}}:{}),
+     ...(reasoning?{response_format:responseFormat}:{}),
      config:{
       sandbox:{enabled:false},web_search:{enabled:false},dynamic_sub_agents:{enabled:false},
       ask_user_questions:{enabled:false},generative_ui:{enabled:false},iteration_limit:1
@@ -155,6 +167,7 @@ export function createTrueForgeAdapter(env=process.env,{pollMs=500}={}){
     }},
     metadata:{source:'pulsepilot-ai',purpose:reasoning?.stage||'runtime-check'}
    });
+   diagnostics.sessionCreationMs=Math.round(performance.now()-sessionStartedAt);
    const sessionId=created.data.id;
    sessionPath='/sessions/'+encodeURIComponent(sessionId);
    diagnostics.sessionId=sessionId;
@@ -163,6 +176,7 @@ export function createTrueForgeAdapter(env=process.env,{pollMs=500}={}){
    let {data:current}=await request(sessionPath+'/turns',turn,signal,{
     stream:false,input:[{type:'user.message',content:reasoning?.input||'Reply with exactly '+marker}]
    });
+   diagnostics.turnCreationMs=Math.round(performance.now()-turnStartedAt);
    const turnId=current.id;
    diagnostics.turnId=turnId;
    while(current.state.status==='running'){
@@ -176,6 +190,7 @@ export function createTrueForgeAdapter(env=process.env,{pollMs=500}={}){
    terminal=current.state.status!=='paused';
    const state=current.state;
    diagnostics.phase='turn result';
+   if(state.metrics)diagnostics.usage=state.metrics;
    const runtimeMs=Date.parse(state.completed_at)-Date.parse(current.created_at);
    if(Number.isFinite(runtimeMs)&&runtimeMs>=0)diagnostics.runtimeTurnMs=runtimeMs;
    if(state.status==='paused'||state.required_actions?.length)throw new RuntimeFailure('action_required');
@@ -216,11 +231,11 @@ export function createTrueForgeAdapter(env=process.env,{pollMs=500}={}){
   try{return await activeTest;}finally{activeTest=undefined;}
  }
 
- async function reason({stage,instructions,input,timeoutMs,signal}){
+ async function reason({stage,instructions,input,schema,timeoutMs,signal}){
   const unavailable=configStatus();
   if(unavailable)return unavailable;
   if(Date.now()<retryAt)return errorResult(new RuntimeFailure('rate_limited',Math.ceil((retryAt-Date.now())/1000)));
-  return invoke({stage,instructions,input,timeoutMs,signal});
+  return invoke({stage,instructions,input,schema,timeoutMs,signal});
  }
  return {check,test,reason};
 }

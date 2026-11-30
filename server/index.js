@@ -18,8 +18,15 @@ const database=process.env.PULSE_DB||'data/pulsepilot.sqlite';
 mkdirSync('data',{recursive:true});
 const trueforge=createTrueForgeAdapter();
 const reasoning=process.env.TRUEFORGE_INVESTIGATION==='true'?createInvestigation(trueforge):null;
-const callMs=reasoning?z.coerce.number().int().min(500).max(60000).parse(process.env.TRUEFORGE_REASONING_TIMEOUT_MS??30000):30000;
-const engine=createEngine(database,650,localNarrator(process.env.OLLAMA_MODEL),reasoning,{callMs});
+const timeoutSetting=z.coerce.number().int().min(500).max(60000);
+const callMs=reasoning?timeoutSetting.parse(process.env.TRUEFORGE_REASONING_TIMEOUT_MS??30000):30000;
+const stageTimeouts=Object.fromEntries(['plan','assess','conclude','report'].flatMap(stage=>{
+ const value=process.env[`TRUEFORGE_${stage.toUpperCase()}_TIMEOUT_MS`];
+ return reasoning&&value?[[stage,timeoutSetting.parse(value)]]:[];
+}));
+const engine=createEngine(database,650,localNarrator(process.env.OLLAMA_MODEL),reasoning,{
+ callMs,stageTimeouts,modelPlanning:process.env.TRUEFORGE_MODEL_PLANNING==='true'
+});
 const app=express();
 const token=randomUUID();
 app.disable('x-powered-by');

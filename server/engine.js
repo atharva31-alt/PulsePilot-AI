@@ -9,7 +9,7 @@ import {diagnose} from './agents/root-cause.js';
 import {propose,sandbox} from './agents/fix-test.js';
 import {execute} from './tools.js';
 import {compileReport,executionMode} from './reporting.js';
-import {InvestigationFailure,investigationContext,publicDiagnosis,readStages} from './investigation.js';
+import {InvestigationFailure,initialReadPlan,investigationContext,publicDiagnosis,readStages} from './investigation.js';
 import {reasoningBudget} from './reasoning-budget.js';
 
 export const stages=[
@@ -168,6 +168,7 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=
    attempted.push(entry.name);
    try{
     const records=execute(i,n,entry.name,entry.name==='search_logs'?{query:entry.query}:{});
+    if(entry.name==='search_logs'&&!entry.query)attempted.push('read_log_file');
     observations.push({tool:entry.name,records:Array.isArray(records)?records.slice(0,16):[records]});
     return {summary:`${entry.name} completed`,references:(Array.isArray(records)?records:[records]).map(record=>record.id)};
    }catch{
@@ -177,7 +178,9 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=
    }
   };
   await step(i,0,{service:i.service},n=>orchestrate(n.title,execute(i,n,'get_alert')));
-  const plan=await modelStep(1,'plan',context());
+  const plan=budgetOptions?.modelPlanning
+   ?await modelStep(1,'plan',context())
+   :await step(i,1,{service:i.service},()=>initialReadPlan,true);
   const groups=new Map();
   for(const entry of plan.tools){
    const index=readStages[entry.name];
@@ -191,7 +194,7 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=
   const assessmentContext=context();
   const assessBudget=reasoningBudget('assess',activeMs(i),budgetOptions).timeoutMs;
   const allowFollowUp=Object.keys(assessmentContext.availableTools).length>0&&reasoningBudget('conclude',activeMs(i)+assessBudget,budgetOptions).timeoutMs>=10000;
-  const assessment=await modelStep(6,allowFollowUp?'assess':'conclude',assessmentContext);
+  const assessment=await modelStep(6,'assess',{...assessmentContext,finalOnly:!allowFollowUp});
   let finding=assessment;
   if(assessment.type==='follow_up'){
    const seen=new Set(observations.flatMap(item=>item.records.map(record=>record.id)));

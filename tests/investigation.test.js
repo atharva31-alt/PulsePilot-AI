@@ -30,13 +30,10 @@ function assess(context){
 
 function defaultResponse({task,context}){
  if(task==='plan')return {summary:'Compare logs, service metrics and deployment changes.',tools:[logRead,metricRead,configRead]};
- if(task==='assess'&&context.failures.some(item=>item.tool==='search_logs'))return {type:'follow_up',summary:'Log index failed. Inspect the fallback buffer.',tools:[fallbackRead]};
- if(task==='conclude'){
-  const {type,remediation,alternatives,...finding}=assess(context);
-  return {...finding,strategy:remediation?.strategy??null,alternative:alternatives[0]?{cause:alternatives[0].cause,reference:alternatives[0].references[0]}:null};
- }
+ if(task==='assess'&&context.failedReads.includes('search_logs'))return {type:'follow_up',summary:'Log index failed. Inspect the fallback buffer.',tools:[fallbackRead]};
  if(task==='report')return {summary:`Incident outcome: ${context.outcome}.`,remainingRisks:'Continue monitoring.',references:context.evidenceIds.slice(0,3)};
- return assess(context);
+ const {type,remediation,alternatives,...finding}=assess(context);
+ return {...finding,...(task==='assess'?{type}:{}),strategy:remediation?.strategy??null,alternative:alternatives[0]?{cause:alternatives[0].cause,reference:alternatives[0].references[0]}:null};
 }
 function setup(t,handler=defaultResponse,budgetOptions){
  const calls=[];
@@ -49,7 +46,7 @@ function setup(t,handler=defaultResponse,budgetOptions){
   if(output?.state)return output;
   return {state:'completed',content:JSON.stringify(output),model,sessionId:'s'+calls.length,turnId:'t'+calls.length};
  }};
- const engine=createEngine(':memory:',2,null,createInvestigation(runtime),budgetOptions);
+ const engine=createEngine(':memory:',2,null,createInvestigation(runtime),{modelPlanning:true,...budgetOptions});
  t.after(()=>engine.close());
  return {engine,calls};
 }
@@ -108,7 +105,7 @@ test('a failed log read triggers one model-selected fallback instead of repeatin
  assert.equal(incident.nodes[2].tools[0].status,'error');
  assert.equal(incident.nodes[5].tools[0].name,'read_log_file');
  assert.deepEqual(calls.map(call=>call.task),['plan','assess','conclude']);
- assert.deepEqual(calls[1].context.failures,[{tool:'search_logs',error:'Synthetic read failed'}]);
+ assert.deepEqual(calls[1].context.failedReads,['search_logs']);
  assert.equal(calls[1].context.availableTools.search_logs,undefined);
  assert.ok(incident.root.references.includes('LOG-03'));
 });
@@ -126,8 +123,8 @@ test('model-selected reads and validated sandbox failures never grant approval',
 });
 
 for(const [name,handler,code] of [
- ['invented evidence',request=>request.task==='assess'?{...assess(request.context),supporting:['FAKE-01']}:defaultResponse(request),'invalid_model_output'],
- ['invented confidence',request=>request.task==='assess'?{...assess(request.context),confidence:99}:defaultResponse(request),'invalid_model_output'],
+ ['invented evidence',request=>request.task==='assess'?{...defaultResponse(request),supporting:['FAKE-01']}:defaultResponse(request),'invalid_model_output'],
+ ['invented confidence',request=>request.task==='assess'?{...defaultResponse(request),confidence:99}:defaultResponse(request),'invalid_model_output'],
  ['unrestricted operation',request=>request.task==='plan'?{summary:'Execute a shell command',tools:[{name:'exec',reason:'Run command'}]}:defaultResponse(request),'invalid_model_output'],
  ['rate limit',()=>({state:'rate_limited'}),'rate_limited'],
  ['timeout',()=>({state:'timeout'}),'timeout'],
@@ -159,8 +156,7 @@ test('a malformed model report preserves the deterministic report and recovery f
 test('a model cannot nominate a rollback for an unchanged observed setting',async t=>{
  const {engine}=setup(t,request=>request.task==='assess'
   ?{type:'assessment',summary:'Restore the setting.',status:'probable',supporting:['CFG-01','MET-01'],
-    contradicting:[],limitations:[],alternatives:[],
-    remediation:{strategy:'direct',reason:'Rollback',cautions:'Check health',references:['CFG-01','MET-01']}}
+    contradicting:[],limitations:[],alternative:null,strategy:'direct'}
   :defaultResponse(request));
  const incident=engine.create();
  incident.evidence.configuration.current=incident.evidence.configuration.previous;
@@ -172,12 +168,12 @@ test('a model cannot nominate a rollback for an unchanged observed setting',asyn
 });
 
 test('reasoning time budgets shrink near the deadline and reserve time for reporting',()=>{
- assert.deepEqual(reasoningBudget('plan',0),{remainingMs:120000,timeoutMs:22500});
+ assert.deepEqual(reasoningBudget('plan',0),{remainingMs:120000,timeoutMs:30000});
  assert.deepEqual(reasoningBudget('assess',76000),{remainingMs:44000,timeoutMs:5000});
  assert.deepEqual(reasoningBudget('conclude',90000),{remainingMs:30000,timeoutMs:0});
  assert.deepEqual(reasoningBudget('report',90000),{remainingMs:30000,timeoutMs:29000});
  assert.deepEqual(reasoningBudget('report',120000),{remainingMs:0,timeoutMs:0});
- assert.equal(reasoningBudget('plan',0,{callMs:45000}).timeoutMs,33750);
+ assert.equal(reasoningBudget('plan',0,{callMs:45000}).timeoutMs,45000);
 });
 
 test('an exhausted investigation budget records the skipped stage and preserves approval',async t=>{
@@ -228,9 +224,11 @@ test('late conclusion timeout reuses validated reads and reports hybrid executio
 });
 
 test('duplicate follow-up evidence skips the conclusion call',async t=>{
- const {engine,calls}=setup(t,request=>request.task==='assess'
-  ?{type:'follow_up',summary:'Check the fallback buffer.',tools:[fallbackRead]}:defaultResponse(request));
+ const {engine,calls}=setup(t,request=>request.task==='plan'
+  ?{summary:'Read selected log records.',tools:[{...logRead,query:'ECONN'},metricRead,configRead]}
+  :request.task==='assess'?{type:'follow_up',summary:'Check the fallback buffer.',tools:[fallbackRead]}:defaultResponse(request));
  const incident=engine.create();
+ incident.evidence.logs.at(-1).message+=' ECONN';
  await until(engine,()=>incident.status==='awaiting_approval');
  assert.equal(incident.investigation.fallbackReason,'no_new_evidence');
  assert.deepEqual(calls.map(call=>call.task),['plan','assess']);
@@ -247,8 +245,32 @@ test('compact conclusion still rejects unobserved evidence IDs',async t=>{
 });
 
 test('live incident timing leaves room for an extended conclusion and report',()=>{
- assert.equal(reasoningBudget('plan',0).timeoutMs,22500);
+ assert.equal(reasoningBudget('plan',0).timeoutMs,30000);
  assert.equal(reasoningBudget('assess',6700).timeoutMs,30000);
  assert.equal(reasoningBudget('conclude',26200).timeoutMs,45000);
  assert.equal(reasoningBudget('report',85000).timeoutMs,30000);
+});
+
+test('baseline reads remove initial planning and a redundant fallback-log option',async t=>{
+ const {engine,calls}=setup(t,defaultResponse,{modelPlanning:false});
+ const incident=engine.create();
+ await until(engine,()=>incident.status==='awaiting_approval');
+ assert.deepEqual(calls.map(call=>call.task),['assess']);
+ assert.ok(!Object.hasOwn(calls[0].context,'availableTools'));
+ assert.ok(!incident.nodes[1].model);
+ assert.equal(incident.applied,undefined);
+});
+
+test('baseline-read workflow stays adaptive after a log failure',async t=>{
+ const {engine,calls}=setup(t,defaultResponse,{modelPlanning:false});
+ const incident=engine.create({failure:'tool'});
+ await until(engine,()=>incident.status==='awaiting_approval');
+ assert.deepEqual(calls.map(call=>call.task),['assess','conclude']);
+ assert.equal(incident.nodes[5].tools.at(-1).name,'read_log_file');
+});
+
+test('explicit planning ceiling still reserves assessment and reporting time',()=>{
+ const options={stageTimeouts:{plan:60000,assess:30000}};
+ assert.equal(reasoningBudget('plan',0,options).timeoutMs,60000);
+ assert.equal(reasoningBudget('plan',20000,options).timeoutMs,41000);
 });

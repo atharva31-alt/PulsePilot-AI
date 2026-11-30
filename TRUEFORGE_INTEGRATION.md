@@ -54,7 +54,26 @@ In PulsePilot at `http://localhost:5173`, check the runtime and run the Settings
 
 The model receives the alert, selected read results, bounded failure records and the supported remediation strategies. The prerecorded scenario diagnosis, historical default fix and approval notes are excluded from model input. Approvals, selected configuration values, risk controls, verification metrics and recovery outcomes remain owned by PulsePilot. A model must cite actual gathered evidence IDs. It can request one extra round of reads. Insufficient or contradictory findings stop for manual review. Failed or invalid model output triggers deterministic continuation from validated reads, or deterministic fallback if no AI decision was accepted. A follow-up that returns only duplicate or empty evidence skips the extra conclusion call. The model describes findings qualitatively without reporting numeric confidence.
 
-A normal investigation uses three model turns, including the report. One adaptive follow-up permits a fourth turn. The default stage limits are 22.5 seconds for planning, 30 for assessment, up to 45 for a conclusion, and up to 30 for the report. These scale from `TRUEFORGE_REASONING_TIMEOUT_MS` (500–60,000 ms) and are limited by available active time. This is separate from `TRUEFORGE_TIMEOUT_MS`, which controls the Settings test agent. Call time shrinks as the two-minute active workflow deadline approaches. Investigation calls reserve 14 seconds for local work, 24 seconds for reporting, and one second for cancellation. When little investigation time remains, the model is asked for a final assessment instead of an extra round of reads. Active time excludes human approval waits. The structured report is available when the workflow ends. The model summary is added asynchronously and marked as fallback if it fails. Workflow and PDF exports label the execution as AI-driven, hybrid, or deterministic. The JSON export records the same classification in `executionMode`. Model turns use tool-free inline sessions and TrueForge's documented JSON-object response format. Live verification used the released TrueForge runtime with a scripted local provider. Gemini reasoning must be verified on the Windows runtime.
+A normal run starts with local reads of logs, metrics, and deployment metadata. The model assesses the collected evidence in one turn and can request one follow-up if evidence is missing or contradictory. A follow-up that adds evidence can use one compact conclusion turn. Report generation is separate. Set `TRUEFORGE_MODEL_PLANNING=true` to have the model choose the initial reads explicitly. This adds one model turn.
+
+The earlier 22.5-second planning cap was the 30,000 ms base multiplied by 0.75. The INC-B294E8 report shows that client deadline, but does not establish where the time was spent inside TrueForge or Gemini. Optional AI planning now gets the full configured planning ceiling, subject to preserving time for assessment, local checks, and reporting. Set `TRUEFORGE_REASONING_TIMEOUT_MS` for the base or override individual stages with `TRUEFORGE_PLAN_TIMEOUT_MS`, `TRUEFORGE_ASSESS_TIMEOUT_MS`, `TRUEFORGE_CONCLUDE_TIMEOUT_MS`, and `TRUEFORGE_REPORT_TIMEOUT_MS` (500–60,000 ms). The two-minute active budget still applies. Human approval waits are measured separately.
+
+### Benchmark your configured provider
+
+With TrueForge running, run these commands from the PulsePilot checkout. The application can remain stopped.
+
+```powershell
+$env:TRUEFORGE_ENABLED = "true"
+$env:TRUEFORGE_BASE_URL = "http://localhost:8790"
+$env:TRUEFORGE_MODEL = "google-gemini/gemini-3-6-flash"
+$env:TRUEFORGE_REASONING_FORMAT = "json_object"
+npm.cmd run benchmark:trueforge -- --scenario checkout --profile standard --runs 3 --timeout-ms 60000
+npm.cmd run benchmark:trueforge -- --scenario checkout --profile adaptive --runs 3 --timeout-ms 60000
+```
+
+Each run makes three model calls on your configured provider. The benchmark uses the production prompts and validators, real synthetic reads, and isolated fixtures so one slow stage does not prevent measuring the next stage. The standard profile measures a final assessment with healthy reads. The adaptive profile measures assessment with a failed log index. Both measure conclusion independently using the added fallback log evidence. The benchmark's per-call window is separate from the production deadline. It does not request approval or execute remediation.
+
+Compare total elapsed time with model discovery, session creation, turn creation, and TrueForge's server-side turn duration. Token counts appear only when the runtime supplies them. Prompt size is measured in bytes and excludes the optional schema envelope. If turn duration dominates setup, compare `TRUEFORGE_GEMINI_THINKING_LEVEL=low` with the provider default while keeping the response format fixed. Then compare `TRUEFORGE_REASONING_FORMAT=json_schema` against `json_object` with thinking settings held constant. Native Gemini 3 thinking levels are preferred where the model supports them. Numeric token budgets are model-dependent. Use only one thinking control, and use a fresh PowerShell session or clear both settings for the provider-default baseline. The benchmark reports validation failures and timeouts alongside successful samples.
 
 ### Diagnosing a slow run
 
@@ -71,3 +90,5 @@ Native Tool Approval, Sub-Agents, Memory, Context Engineering, MCP Tools and Ski
 Start PulsePilot, then configure an MCP client with the absolute paths to Node.js and `server/mcp.js`. For an alternate application port, pass `PORT` as a client environment variable. Use an incident ID from the Incidents screen.
 
 The adapter exposes `get_alert`, `search_logs`, `get_metrics`, `inspect_config`, `read_log_file`, and `verify_recovery`. Tool calls read the local API snapshot and emit execution logs on stderr. Configuration changes and rollback stay behind the simulation's internal approval transition.
+
+[Gemini thinking](https://ai.google.dev/gemini-api/docs/thinking) · [Gemini structured output](https://ai.google.dev/gemini-api/docs/structured-output)
