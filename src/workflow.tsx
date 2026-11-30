@@ -3,7 +3,7 @@ import {Background,Controls,Handle,Position,ReactFlow,type NodeProps,type Node} 
 import {Bot,CodeXml,GitBranch} from 'lucide-react'
 import '@xyflow/react/dist/style.css'
 import {Badge,Empty,Panel,Timeline} from './ui'
-import {investigationMode,type AgentNode,type Incident} from './model'
+import {format,investigationMode,type AgentNode,type Incident} from './model'
 
 const positions=[[0,66],[232,66],[464,0],[464,132],[696,66],[928,66],[928,286],[696,286],[464,286],[232,286],[0,286],[0,450],[232,450]]
 const pairs=[[0,1],[1,2],[1,3],[2,4],[3,4],[4,5],[5,6],[6,7],[7,8],[8,9],[9,10],[10,11],[11,12]]
@@ -22,6 +22,19 @@ export function Workflow({incident}:{incident?:Incident}){
  const node=incident.nodes[selected]
  return <><Panel title={incident.title} action={<Badge value={incident.status}/>}>
   <div className="annotation" role="status"><strong>{investigationMode(incident.investigation)}</strong>{incident.investigation?.model&&<code>{incident.investigation.model}</code>}{incident.investigation?.fallbackReason&&<span>{incident.investigation.fallbackReason.replaceAll('_',' ')}</span>}</div>
+  {!!incident.investigation?.modelCalls?.length&&<details className="panel-body" open={incident.investigation.modelCalls.some(call=>['timeout','time_budget','cancelled'].includes(call.status))}>
+   <summary>TrueForge timing and cancellation</summary>
+   {incident.investigation.modelCalls.map(call=><div className="record" key={call.stage}>
+    <div><strong>{format(call.stage)} · {format(call.status)}</strong>
+     <p>{call.phase&&<>{call.phase} · </>}{call.elapsedMs!=null&&<>{(call.elapsedMs/1000).toFixed(1)} s elapsed · </>}{(call.timeoutMs/1000).toFixed(1)} s timeout · {((call.remainingMs??call.budgetAtStartMs)/1000).toFixed(1)} s active budget {call.remainingMs==null?'at start':'remaining'}</p>
+     {call.turnElapsedMs!=null&&<p>Turn observed for {(call.turnElapsedMs/1000).toFixed(1)} s{call.thinkingLevel&&` · Gemini thinking: ${call.thinkingLevel}`}</p>}
+     {call.runtimeTurnMs!=null&&<p>TrueForge turn duration {(call.runtimeTurnMs/1000).toFixed(1)} s</p>}
+     {call.cancelTrigger&&<p>Cancel request {call.cancelRequest} · {call.cancelTrigger}</p>}
+     {call.runtimeCancellationReason&&<p>TrueForge reported: {call.runtimeCancellationReason}</p>}
+     {call.sessionId&&<p>Session <code>{call.sessionId}</code>{call.turnId&&<> · Turn <code>{call.turnId}</code></>}</p>}
+    </div>
+   </div>)}
+  </details>}
   <div className="flow" aria-label="Agent execution graph"><ReactFlow nodes={nodes} edges={edges} nodeTypes={nodeTypes} onNodeClick={(_e,n)=>setSelected(Number(n.id))} fitView fitViewOptions={{maxZoom:1,padding:.14}} minZoom={.15} maxZoom={1.5} nodesConnectable={false}><Background gap={19}/><Controls showInteractive={false}/></ReactFlow></div><div className="stage-strip" aria-label="Select workflow stage">{incident.nodes.map(n=><button key={n.id} type="button" onClick={()=>setSelected(n.id)} aria-pressed={selected===n.id} title={n.title}><span className={'stage-dot '+n.status}/>{n.title}</button>)}</div>
  </Panel><div className="dual"><Panel title="Agent inspection" action={<CodeXml size={18} className="muted"/>}>
   <div className="panel-body"><label className="field">Stage<select value={selected} onChange={e=>setSelected(Number(e.target.value))}>{incident.nodes.map(n=><option key={n.id} value={n.id}>{n.title}</option>)}</select></label><div className="inline"><Badge value={node.status}/><span className="muted">{node.agent} · {node.tools.length} tool calls {node.duration!=null&&` · ${node.duration} ms`}</span></div>

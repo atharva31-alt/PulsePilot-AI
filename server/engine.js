@@ -10,6 +10,7 @@ import {propose,sandbox} from './agents/fix-test.js';
 import {execute} from './tools.js';
 import {compileReport} from './reporting.js';
 import {investigationContext,publicDiagnosis,readStages} from './investigation.js';
+import {reasoningBudget} from './reasoning-budget.js';
 
 export const stages=[
  ['Alert received','Orchestrator'],['Investigation planning','Orchestrator'],['Log analysis','Log Detective'],['Metrics analysis','Metrics Analyst'],['Configuration inspection','Root Cause'],['Evidence correlation','Orchestrator'],['Root cause identification','Root Cause'],['Fix proposal','Fix and Test'],['Sandbox testing','Fix and Test'],['Human approval','Human operator'],['Remediation','Recovery and Verification'],['Recovery verification','Recovery and Verification'],['Report and memory update','Orchestrator']
@@ -17,7 +18,7 @@ export const stages=[
 const finished=['resolved','rejected','timed_out','escalated'];
 const seeds=scenarios.map((s,index)=>({id:`HIST-00${index+1}`,title:s.title,scenario:s.id,service:s.service,severity:s.severity,synthetic:true,seeded:true,cause:s.cause,successfulFix:s.fix,attempts:[],audit:[],outcome:'resolved',lessons:`Validate ${s.key} before deployment.`}));
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=null){
+export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=null,budgetOptions){
  const db=new DatabaseSync(path);
  db.exec('PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS incidents(id TEXT PRIMARY KEY, data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS memory(id TEXT PRIMARY KEY, data TEXT NOT NULL);');
  const state=new Map(db.prepare('SELECT data FROM incidents ORDER BY rowid').all().map(row=>{const i=JSON.parse(row.data);return [i.id,i];}));
@@ -98,10 +99,27 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=
  }
  async function model(i,stage,context){
   const run=modelRuns.get(i.id);
-  const timeoutMs=Math.min(16000,80000-activeMs(i));
-  if(!run||timeoutMs<500)throw Object.assign(Error('Reasoning budget exhausted'),{code:'time_budget'});
-  const response=await reason(stage,context,{signal:run.signal,timeoutMs});
-  if(state.get(i.id)!==i)throw Error('Incident reset');
+  const elapsed=()=>activeMs(i);
+  const budget=reasoningBudget(stage,elapsed(),budgetOptions);
+  const started=performance.now();
+  const trace={stage,startedAt:new Date().toISOString(),timeoutMs:budget.timeoutMs,budgetAtStartMs:budget.remainingMs,status:'running'};
+  (i.investigation.modelCalls??=[]).push(trace);
+  let response;
+  try{
+   if(!run||budget.timeoutMs<500)throw Object.assign(Error('Reasoning budget exhausted'),{code:'time_budget'});
+   event(i,`TrueForge · ${stage} · ${(budget.timeoutMs/1000).toFixed(1)} s timeout`);
+   response=await reason(stage,context,{signal:run.signal,timeoutMs:budget.timeoutMs});
+   if(state.get(i.id)!==i)throw Error('Incident reset');
+   Object.assign(trace,response.diagnostics,{status:'completed'});
+  }catch(error){
+   Object.assign(trace,error.diagnostics,{status:error.code||'model_error'});
+   if(error.code==='timeout'||error.code==='time_budget')event(i,`TrueForge ${stage} · ${error.code==='timeout'?'timed out':'budget exhausted'}`,'warning');
+   throw error;
+  }finally{
+   trace.elapsedMs=Math.round(performance.now()-started);
+   trace.remainingMs=reasoningBudget(stage,elapsed(),budgetOptions).remainingMs;
+   save(i);
+  }
   const {model,sessionId,turnId,output}=response;
   i.investigation.model=model;
   i.investigation.decisions.push({stage,model,sessionId,turnId,output});
@@ -170,7 +188,9 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=
    const results=entries.map(entry=>read(entry,n));
    return {summary:results.map(item=>item.summary).join(' · '),references:results.flatMap(item=>item.references)};
   },true)));
-  const assessment=await modelStep(6,'assess',context());
+  const assessmentContext=context();
+  const allowFollowUp=Object.keys(assessmentContext.availableTools).length>0&&reasoningBudget('conclude',activeMs(i),budgetOptions).timeoutMs>=10000;
+  const assessment=await modelStep(6,allowFollowUp?'assess':'conclude',assessmentContext);
   let finding=assessment;
   if(assessment.type==='follow_up'){
    await step(i,5,{plan:assessment},n=>{
@@ -274,7 +294,7 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=
   const now=Date.now();
   const records=evidence(s,now);
   const i={id:`INC-${randomUUID().slice(0,6).toUpperCase()}`,title:s.title,scenario:s,service:s.service,severity:s.severity,status:'investigating',speed,failure,timeout,createdAt:new Date(now).toISOString(),detectedAfterMs:1500,evidence:records,current:{...records.metrics.incident},liveConfiguration:s.bad,nodes:stages.map(([title,agent],id)=>({id,title,agent,status:'queued',tools:[]})),timeline:[],audit:[],sandbox:[]};
-  i.investigation={mode:reason?'pending':'deterministic',approvalWaitMs:0,decisions:[]};
+  i.investigation={mode:reason?'pending':'deterministic',approvalWaitMs:0,decisions:[],modelCalls:[]};
   if(reason)modelRuns.set(i.id,new AbortController());
   state.set(i.id,i);
   event(i,`${s.service} breached its service-level objective`,'critical');

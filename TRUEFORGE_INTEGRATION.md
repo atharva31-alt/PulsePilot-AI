@@ -45,6 +45,7 @@ $env:TRUEFORGE_ENABLED = "true"
 $env:TRUEFORGE_BASE_URL = "http://localhost:8790"
 $env:TRUEFORGE_MODEL = "google-gemini/gemini-3-6-flash"
 $env:TRUEFORGE_INVESTIGATION = "true"
+$env:TRUEFORGE_REASONING_TIMEOUT_MS = "30000"
 npm.cmd run build
 npm.cmd start
 ```
@@ -53,7 +54,13 @@ In PulsePilot at `http://localhost:5173`, check the runtime and run the Settings
 
 The model receives the alert, selected read results, bounded failure records and the supported remediation strategies. The prerecorded scenario diagnosis, historical default fix and approval notes are excluded from model input. Approvals, selected configuration values, risk controls, verification metrics and recovery outcomes remain owned by PulsePilot. A model must cite actual gathered evidence IDs. It can request one extra round of reads. Insufficient or contradictory findings stop for manual review. Failed or invalid model output triggers a labeled deterministic fallback. The model describes findings qualitatively without reporting numeric confidence.
 
-A normal investigation uses three model turns, including the report. One adaptive follow-up permits a fourth turn. Each call is capped at 16 seconds or the lower configured runtime limit. New TrueForge calls stop when 80 seconds of active incident time have elapsed. Active time and approval waiting are measured separately. The structured report is available when the workflow ends. The model summary is added asynchronously and marked as fallback if it fails. Model turns use tool-free inline sessions and TrueForge's documented JSON-object response format. Live verification used the released TrueForge runtime with a scripted local provider. Gemini reasoning must be verified on the Windows runtime.
+A normal investigation uses three model turns, including the report. One adaptive follow-up permits a fourth turn. Phase 2 reasoning calls start at up to 30 seconds each, configurable via `TRUEFORGE_REASONING_TIMEOUT_MS` (500–60,000 ms). This is separate from `TRUEFORGE_TIMEOUT_MS`, which controls the Settings test agent. Call time shrinks as the two-minute active workflow deadline approaches. Investigation calls reserve time for local work and reporting. When little investigation time remains, the model is asked for a final assessment instead of an extra round of reads. Active time excludes human approval waits. The structured report is available when the workflow ends. The model summary is added asynchronously and marked as fallback if it fails. Model turns use tool-free inline sessions and TrueForge's documented JSON-object response format. Live verification used the released TrueForge runtime with a scripted local provider. Gemini reasoning must be verified on the Windows runtime.
+
+### Diagnosing a slow run
+
+Open **Live Agent Workflow → TrueForge timing and cancellation**. Each call shows its stage, observed wall time, turn time as seen by PulsePilot, TrueForge’s own turn duration when timestamps are available, timeout, remaining active budget, and available session and turn IDs. A cancel request marked **accepted** records TrueForge's HTTP response. TrueForge's cancellation reason is shown separately when the runtime reports one. A client deadline can cause the remote session to show `client-cancelled`.
+
+TrueForge 0.179.6 forwards native Gemini `model.params.thinking_config` to its Google provider. To try a lower thinking level with a compatible Gemini model, set `$env:TRUEFORGE_GEMINI_THINKING_LEVEL = "low"` and restart PulsePilot. This setting only applies to Phase 2 reasoning on native `google-gemini/` models. It is opt-in so the provider default remains available. The Settings connectivity probe uses its existing model configuration. Compare the workflow timings with the variable unset and set. Model-specific acceptance and speed need live Windows verification. [TrueForge 0.179.6 Gemini adapter](https://github.com/truefoundry/trueforge/blob/v0.179.6/packages/trueforge-core/src/core/llm/VercelAILLM.ts#L418)
 
 ## Subsequent phases
 

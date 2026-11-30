@@ -3,6 +3,7 @@ import {test} from 'node:test';
 import {createEngine} from '../server/engine.js';
 import {createInvestigation} from '../server/investigation.js';
 import {execute} from '../server/tools.js';
+import {reasoningBudget} from '../server/reasoning-budget.js';
 
 const model='google-gemini/test-double';
 const configRead={name:'inspect_config',reason:'Compare the previous and active settings.'};
@@ -33,18 +34,18 @@ function defaultResponse({task,context}){
  if(task==='report')return {summary:`Incident outcome: ${context.outcome}.`,remainingRisks:'Continue monitoring.',references:context.evidenceIds.slice(0,3)};
  return assess(context);
 }
-function setup(t,handler=defaultResponse){
+function setup(t,handler=defaultResponse,budgetOptions){
  const calls=[];
  const runtime={async reason({input,signal,timeoutMs}){
   const request=JSON.parse(input);
   calls.push(request);
   assert.equal(signal.aborted,false);
-  assert.ok(timeoutMs<=16000);
+  assert.ok(timeoutMs<=30000);
   const output=await handler(request);
   if(output?.state)return output;
   return {state:'completed',content:JSON.stringify(output),model,sessionId:'s'+calls.length,turnId:'t'+calls.length};
  }};
- const engine=createEngine(':memory:',2,null,createInvestigation(runtime));
+ const engine=createEngine(':memory:',2,null,createInvestigation(runtime),budgetOptions);
  t.after(()=>engine.close());
  return {engine,calls};
 }
@@ -164,4 +165,40 @@ test('a model cannot nominate a rollback for an unchanged observed setting',asyn
  assert.equal(incident.applied,undefined);
  assert.equal(incident.audit.length,0);
  assert.ok(incident.sandbox.every(run=>!run.passed));
+});
+
+test('reasoning time budgets shrink near the deadline and reserve time for reporting',()=>{
+ assert.deepEqual(reasoningBudget('plan',0),{remainingMs:120000,timeoutMs:30000});
+ assert.deepEqual(reasoningBudget('assess',76000),{remainingMs:44000,timeoutMs:14000});
+ assert.deepEqual(reasoningBudget('conclude',90000),{remainingMs:30000,timeoutMs:0});
+ assert.deepEqual(reasoningBudget('report',90000),{remainingMs:30000,timeoutMs:29000});
+ assert.deepEqual(reasoningBudget('report',120000),{remainingMs:0,timeoutMs:0});
+ assert.equal(reasoningBudget('plan',0,{callMs:45000}).timeoutMs,45000);
+});
+
+test('an exhausted investigation budget records the skipped stage and preserves approval',async t=>{
+ const {engine,calls}=setup(t,defaultResponse,{deadlineMs:30000});
+ const incident=engine.create();
+ await until(engine,()=>incident.status==='awaiting_approval');
+ assert.equal(incident.investigation.fallbackReason,'time_budget');
+ assert.equal(incident.investigation.modelCalls[0].stage,'plan');
+ assert.equal(incident.investigation.modelCalls[0].status,'time_budget');
+ assert.equal(incident.investigation.modelCalls[0].timeoutMs,0);
+ assert.equal(calls.length,0);
+ assert.equal(incident.applied,undefined);
+});
+
+test('timeout diagnostics survive deterministic fallback and retain the failed stage',async t=>{
+ const {engine}=setup(t,request=>request.task==='assess'
+  ?{state:'timeout',diagnostics:{phase:'turn polling',sessionId:'session-2',turnElapsedMs:21,cancelTrigger:'client deadline',cancelRequest:'accepted'}}
+  :defaultResponse(request));
+ const incident=engine.create();
+ await until(engine,()=>incident.status==='awaiting_approval');
+ assert.equal(incident.investigation.mode,'fallback');
+ const call=incident.investigation.modelCalls.at(-1);
+ assert.equal(call.stage,'assess');
+ assert.equal(call.status,'timeout');
+ assert.equal(call.sessionId,'session-2');
+ assert.equal(call.cancelRequest,'accepted');
+ assert.ok(call.remainingMs<=call.budgetAtStartMs);
 });

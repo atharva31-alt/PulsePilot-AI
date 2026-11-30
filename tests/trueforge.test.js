@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {once} from 'node:events';
+import {setTimeout as delay} from 'node:timers/promises';
 import {test} from 'node:test';
 import {createTrueForgeAdapter} from '../server/trueforge.js';
 
@@ -20,6 +21,7 @@ async function fixture(t,options={}){
   requests.push({action,authorization:req.headers.authorization,body:content?JSON.parse(content):undefined});
   const override=options.responses?.[action];
   if(override?.hang)return;
+  if(override?.delay)await delay(override.delay);
   let data=override?.data;
   if(data===undefined)switch(action){
    case 'GET /api/v1/auth/me':data=who;break;
@@ -127,4 +129,60 @@ test('TrueForge never verifies failed, paused, or invalid model output',async t=
   assert.equal(status.state,expected);
   assert.ok(!JSON.stringify(status).includes(token));
  }
+});
+
+const polling='GET /api/v1/sessions/session-1/turns/turn-1';
+const cancel='POST /api/v1/sessions/session-1/cancel';
+const reasoning={stage:'investigation-plan',instructions:'Return JSON',input:'{}',timeoutMs:1200};
+
+test('a delayed reasoning response uses the allotted call budget, independent of the probe timeout',async t=>{
+ const timedDone=structuredClone(done);
+ timedDone.data.created_at='2026-11-30T00:00:00.000Z';
+ timedDone.data.state.completed_at='2026-11-30T00:00:00.650Z';
+ const {adapter,requests}=await fixture(t,{
+  env:{TRUEFORGE_TIMEOUT_MS:'500',TRUEFORGE_GEMINI_THINKING_LEVEL:'low'},
+  responses:{[polling]:{data:timedDone,delay:650}}
+ });
+ const result=await adapter.reason({...reasoning,signal:new AbortController().signal});
+ assert.equal(result.state,'completed');
+ assert.ok(result.diagnostics.turnElapsedMs>=650);
+ assert.equal(result.diagnostics.runtimeTurnMs,650);
+ assert.equal(result.diagnostics.thinkingLevel,'low');
+ assert.equal(result.diagnostics.sessionId,'session-1');
+ assert.deepEqual(requests[1].body.agent.spec.model.params,{thinking_config:{thinkingLevel:'low',includeThoughts:false}});
+ assert.ok(!requests.some(request=>request.action===cancel));
+});
+
+test('a reasoning timeout records the polling phase, elapsed turn, and cancellation acceptance',async t=>{
+ const {adapter,requests}=await fixture(t,{responses:{[polling]:{hang:true}}});
+ const result=await adapter.reason({...reasoning,timeoutMs:500,signal:new AbortController().signal});
+ assert.equal(result.state,'timeout');
+ assert.equal(result.diagnostics.phase,'turn polling');
+ assert.ok(result.diagnostics.turnElapsedMs>=400);
+ assert.equal(result.diagnostics.cancelTrigger,'client deadline');
+ assert.equal(result.diagnostics.cancelRequest,'accepted');
+ assert.equal(result.diagnostics.runtimeCancellationReason,undefined);
+ assert.equal(requests.at(-1).action,cancel);
+});
+
+test('caller abort is distinct from timeout and a rejected cancel remains unconfirmed',async t=>{
+ const {adapter,requests}=await fixture(t,{responses:{[polling]:{hang:true},[cancel]:{status:503,data:{}}}});
+ const controller=new AbortController();
+ const pending=adapter.reason({...reasoning,timeoutMs:3000,signal:controller.signal});
+ for(let count=0;count<100&&!requests.some(request=>request.action===polling);count++)await delay(10);
+ assert.ok(requests.some(request=>request.action===polling));
+ controller.abort();
+ const result=await pending;
+ assert.equal(result.state,'cancelled');
+ assert.equal(result.diagnostics.cancelTrigger,'incident aborted');
+ assert.equal(result.diagnostics.cancelRequest,'unconfirmed');
+});
+
+test('TrueForge server timeout is recorded as reported and needs no client cancel',async t=>{
+ const {adapter,requests}=await fixture(t,{responses:{[polling]:{data:response('cancelled',{reason:'server-execution-timeout'})}}});
+ const result=await adapter.reason({...reasoning,signal:new AbortController().signal});
+ assert.equal(result.state,'timeout');
+ assert.equal(result.diagnostics.runtimeCancellationReason,'server-execution-timeout');
+ assert.equal(result.diagnostics.cancelRequest,undefined);
+ assert.ok(!requests.some(request=>request.action===cancel));
 });
