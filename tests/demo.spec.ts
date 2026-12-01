@@ -91,3 +91,16 @@ test('navigation, command palette, observability filters, and theme',async({page
  await page.reload()
  await expect(page.locator('html')).toHaveAttribute('data-theme','light')
 })
+
+test('operator guide keeps the guided scenario and independent product branding',async({page})=>{
+ await page.goto('/')
+ await expect(page.getByText('Incident Response Workspace',{exact:true})).toHaveCount(1)
+ await page.getByRole('button',{name:'Operator demo guide'}).click()
+ const guide=page.getByRole('dialog',{name:'PulsePilot AI demo guide'})
+ await expect(guide.getByText('Detect. Diagnose. Resolve.',{exact:true})).toBeVisible()
+ await expect(guide.getByText('AI-powered incident detection, investigation and response',{exact:true})).toBeVisible()
+ await expect(guide.getByRole('button',{name:'Toggle fullscreen'})).toBeVisible()
+ await guide.getByRole('button',{name:'Start guided scenario'}).click()
+ await expect(page.getByRole('dialog',{name:'Simulate incident'})).toBeVisible()
+ await expect(page.getByRole('radio',{name:/Checkout API failure/})).toBeChecked()
+})

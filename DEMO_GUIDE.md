@@ -1,4 +1,4 @@
-# Judge demo
+# Guided demo
 
 1. Open **Overview**. Point out synthetic monitoring, the six services, and the approval queue. Select **Simulate Incident → Checkout API failure**. Choose **Presentation** for roughly three minutes of agent execution, excluding the approval wait, or **Quick** for rehearsal.
 2. Open **Observability** during investigation. The checkout API shows P95 latency increasing from 180 ms to 2,400 ms and errors from 0.3% to 28%. Inspect the recurring connection errors and recent deployment.

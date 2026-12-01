@@ -205,3 +205,28 @@ test('approval that expires during native submission cannot apply a change',asyn
  assert.equal(i.report.executed,false);
  assert.equal(i.nativeApproval.status,'expired');
 });
+
+for(const [name,mode,expected] of [
+ ['authenticated','ok','authenticated'],['missing','missing','missing_connector'],['invalid auth configuration','bad_auth','invalid_credentials'],
+ ['bridge HTTP 401','mcp_unauthorized','mcp_unauthorized'],['runtime HTTP 401','unauthorized','runtime_unauthorized'],
+ ['network unavailable','mcp_unreachable','network_failure'],['incompatible runtime','protocol_error','incompatible_runtime']
+]){
+ test(`connector diagnosis: ${name}`,async()=>{
+  const attempts=[];
+  const adapter=createNativeApproval({
+   async request(path,schema){
+    attempts.push(path);
+    if(path==='/settings/mcp-servers'){
+     if(mode==='protocol_error'||mode==='unauthorized')throw Object.assign(Error('private-token-must-not-leak'),{code:mode});
+     return schema.parse({data:mode==='missing'?[]:[{name:'bridge',manifest:{auth:{type:mode==='bad_auth'?'dcr':'header'}}}]});
+    }
+    if(mode!=='ok')throw Object.assign(Error('private-token-must-not-leak'),{code:mode});
+    return schema.parse({data:[{name:'authorize_synthetic_remediation'}]});
+   }
+  },{name:'bridge',timeoutMs:1000});
+  const result=await adapter.check();
+  assert.equal(result.state,expected);
+  assert.ok(!JSON.stringify(result).includes('private-token'));
+  assert.ok(attempts.every(path=>!path.includes('/sessions')));
+ });
+}

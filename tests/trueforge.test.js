@@ -19,7 +19,9 @@ async function fixture(t,options={}){
   for await(const chunk of req)content+=chunk;
   const action=req.method+' '+req.url;
   requests.push({action,authorization:req.headers.authorization,body:content?JSON.parse(content):undefined});
-  const override=options.responses?.[action];
+  const configured=options.responses?.[action];
+  const override=typeof configured==='function'?configured(requests):configured;
+  if(override?.disconnect){req.socket.destroy();return;}
   if(override?.hang)return;
   if(override?.delay)await delay(override.delay);
   let data=override?.data;
@@ -208,4 +210,72 @@ test('reasoning benchmark can request a TrueForge JSON schema and retain measure
  assert.deepEqual(result.diagnostics.usage,measured.data.state.metrics);
  assert.ok(result.diagnostics.promptBytes>0);
  assert.ok(result.diagnostics.sessionCreationMs>=0);
+});
+
+const fallback='google-gemini/flash-lite';
+const modelList={data:[{name:model},{name:fallback}]};
+const activeModel=requests=>requests.filter(request=>request.action==='POST /api/v1/sessions').at(-1)?.body.agent.spec.model.name;
+const fallbackEnv={TRUEFORGE_MODEL:model,TRUEFORGE_FALLBACK_MODELS:fallback};
+
+test('structured agents allow bounded internal iterations and classify iteration exhaustion',async t=>{
+ const {adapter,requests}=await fixture(t,{responses:{[polling]:{data:response('error',{message:'You have reached iteration limit of 3, please request again'})}}});
+ const result=await adapter.reason({...reasoning,signal:new AbortController().signal});
+ assert.equal(result.state,'iteration_limit');
+ assert.equal(requests[1].body.agent.spec.config.iteration_limit,3);
+ assert.ok(!requests.some(request=>request.action===cancel));
+});
+
+for(const [httpStatus,code] of [[429,'rate_limited'],[503,'overloaded']]){
+ test(`HTTP ${httpStatus} uses a catalog-approved fallback and preserves primary cooldown`,async t=>{
+  const {adapter,requests}=await fixture(t,{env:fallbackEnv,responses:{
+   'GET /api/v1/models':{data:modelList},
+   'POST /api/v1/sessions':requests=>activeModel(requests)===model?{status:httpStatus,data:{},headers:{'Retry-After':'9'}}:null
+  }});
+  const result=await adapter.test();
+  assert.equal(result.state,'verified');
+  assert.equal(result.model,fallback);
+  assert.deepEqual(result.diagnostics.attempts.map(item=>item.state),[code,'verified']);
+  assert.equal((await adapter.test()).diagnostics.attempts[0].state,'cooldown');
+  assert.equal(requests.filter(item=>item.action==='POST /api/v1/sessions' && item.body.agent.spec.model.name===model).length,1);
+ });
+}
+test('transient session connection failure can select a fallback, but unknown turn submission is never replayed',async t=>{
+ const common={'GET /api/v1/models':{data:modelList}};
+ const beforeTurn=await fixture(t,{env:fallbackEnv,responses:{...common,
+  'POST /api/v1/sessions':requests=>activeModel(requests)===model?{disconnect:true}:null
+ }});
+ assert.equal((await beforeTurn.adapter.test()).model,fallback);
+ const afterSubmission=await fixture(t,{env:fallbackEnv,responses:{...common,'POST /api/v1/sessions/session-1/turns':{disconnect:true}}});
+ const result=await afterSubmission.adapter.test();
+ assert.equal(result.state,'unreachable');
+ assert.equal(result.diagnostics.attempts.length,1);
+});
+
+test('unavailable catalog entries are skipped and exhausted fallbacks terminate',async t=>{
+ const {adapter,requests}=await fixture(t,{env:{...fallbackEnv,TRUEFORGE_FALLBACK_MODELS:fallback+',missing/model'},responses:{
+  'GET /api/v1/models':{data:modelList},
+  [polling]:{data:response('error',{message:'503 The model is under high demand'})}
+ }});
+ const result=await adapter.test();
+ assert.equal(result.state,'overloaded');
+ assert.deepEqual(result.diagnostics.missingModels,['missing/model']);
+ assert.equal(result.diagnostics.attempts.length,2);
+ assert.equal(requests.filter(item=>item.action==='POST /api/v1/sessions/session-1/turns').length,2);
+});
+
+test('an in-flight timeout never retries another model',async t=>{
+ const {adapter}=await fixture(t,{env:fallbackEnv,responses:{'GET /api/v1/models':{data:modelList},[polling]:{hang:true}}});
+ const result=await adapter.reason({...reasoning,timeoutMs:500,signal:new AbortController().signal});
+ assert.equal(result.state,'timeout');
+ assert.equal(result.diagnostics.attempts.length,1);
+});
+
+test('configured limits account for observed persisted model iterations',async t=>{
+ const {adapter}=await fixture(t,{env:{TRUEFORGE_MODEL_RPM_LIMITS:JSON.stringify({[model]:4})},responses:{
+  [polling+'/events?limit=100']:{data:{data:[{type:'model.message'}],pagination:{}}}
+ }});
+ const reason=()=>adapter.reason({...reasoning,signal:new AbortController().signal});
+ assert.equal((await reason()).diagnostics.observedIterations,1);
+ assert.equal((await reason()).diagnostics.observedIterations,1);
+ assert.equal((await reason()).state,'timeout');
 });

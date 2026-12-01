@@ -43,7 +43,7 @@ git pull --ff-only origin main
 npm.cmd ci
 $env:TRUEFORGE_ENABLED = "true"
 $env:TRUEFORGE_BASE_URL = "http://localhost:8790"
-$env:TRUEFORGE_MODEL = "google-gemini/gemini-3-6-flash"
+$env:TRUEFORGE_MODEL = "google-gemini/gemini-3-1-flash-lite"
 $env:TRUEFORGE_INVESTIGATION = "true"
 $env:TRUEFORGE_REASONING_TIMEOUT_MS = "30000"
 npm.cmd run build
@@ -65,7 +65,7 @@ With TrueForge running, run these commands from the PulsePilot checkout. The app
 ```powershell
 $env:TRUEFORGE_ENABLED = "true"
 $env:TRUEFORGE_BASE_URL = "http://localhost:8790"
-$env:TRUEFORGE_MODEL = "google-gemini/gemini-3-6-flash"
+$env:TRUEFORGE_MODEL = "google-gemini/gemini-3-1-flash-lite"
 $env:TRUEFORGE_REASONING_FORMAT = "json_object"
 npm.cmd run benchmark:trueforge -- --scenario checkout --profile standard --runs 3 --timeout-ms 60000
 npm.cmd run benchmark:trueforge -- --scenario checkout --profile adaptive --runs 3 --timeout-ms 60000
@@ -102,7 +102,7 @@ npm.cmd ci
 $env:TRUEFORGE_ENABLED = "true"
 $env:TRUEFORGE_INVESTIGATION = "true"
 $env:TRUEFORGE_BASE_URL = "http://localhost:8790"
-$env:TRUEFORGE_MODEL = "google-gemini/gemini-3-6-flash"
+$env:TRUEFORGE_MODEL = "google-gemini/gemini-3-1-flash-lite"
 $env:TRUEFORGE_NATIVE_APPROVAL = "true"
 $env:TRUEFORGE_APPROVAL_MCP_TOKEN = ([guid]::NewGuid().ToString("N") + [guid]::NewGuid().ToString("N"))
 npm.cmd run register:trueforge-approval
@@ -133,3 +133,35 @@ Start PulsePilot, then configure an MCP client with the absolute paths to Node.j
 The adapter exposes `get_alert`, `search_logs`, `get_metrics`, `inspect_config`, `read_log_file`, and `verify_recovery`. Tool calls read the local API snapshot and emit execution logs on stderr. Configuration changes and rollback stay behind the simulation's internal approval transition.
 
 [Gemini thinking](https://ai.google.dev/gemini-api/docs/thinking) · [Gemini structured output](https://ai.google.dev/gemini-api/docs/structured-output)
+
+### Runtime reliability and connector troubleshooting
+
+Use your installed TrueForge version and existing database. Updating PulsePilot does not require a downgrade, database reset, or connector replacement. The latest published release tested here was TrueForge 0.186.0. The legacy continuation route remains available for existing 0.179.6 installations.
+
+The harness checks its iteration limit before every model call within a turn. A limit of one stopped a structured turn whenever the runtime requested another model call. The provider transcript for the original failure is unavailable, so the exact trigger for that second call is unconfirmed. PulsePilot allows three reasoning iterations by default (`TRUEFORGE_REASONING_ITERATIONS`, 2–6). The same stage deadline, output schema, evidence checks and native approval validation still apply.
+
+In Settings, use **Check approval connector** to test the registered connector through TrueForge's authenticated `tools/list` API. This uses the stored connector header and never invokes the tool. A bridge HTTP 401 means its configured bearer token does not match PulsePilot. A runtime HTTP 401 concerns PulsePilot's credential to TrueForge. Missing names, misconfigured auth, incompatible responses and network failures are shown separately.
+
+Keep your current bridge token and skip registration if the connector already works. For planned rotation, finish or cancel pending approvals and stop PulsePilot. Generate a new bridge token in the same shell, then update the existing connector with:
+
+```powershell
+$env:TRUEFORGE_APPROVAL_MCP_TOKEN = ([guid]::NewGuid().ToString("N") + [guid]::NewGuid().ToString("N"))
+npm.cmd run register:trueforge-approval -- --rotate
+npm.cmd start
+```
+
+The rotation command requires the registered connector's name and URL to match. If the connector is genuinely missing, use the registration command without `--rotate`. Never commit the token or paste it into a diagnostics report.
+
+For Windows testing, select the Flash-Lite model already present in the TrueForge catalog:
+
+```powershell
+$env:TRUEFORGE_MODEL = "google-gemini/gemini-3-1-flash-lite"
+$env:TRUEFORGE_REASONING_ITERATIONS = "3"
+$env:TRUEFORGE_MODEL_RPM_LIMITS = '{"google-gemini/gemini-3-1-flash-lite":5}'
+# Optional. List only configured models you have checked for quota and availability.
+# $env:TRUEFORGE_FALLBACK_MODELS = "google-gemini/gemini-3-6-flash"
+```
+
+The RPM example is a local cap. Set it to your actual quota or lower. Limits are per model and shared by the test agent, investigation, reporting and native approval in one PulsePilot process. Configured limits reserve the turn's maximum iteration allowance. When a finished turn exposes persisted model messages, the scheduler uses that observed count. Otherwise it retains the reservation for the rolling minute. Provider-internal retries invisible to TrueForge may consume additional quota.
+
+On a retryable failure, test-agent and investigation calls can try up to two catalog-listed fallbacks, once each, with bounded backoff inside the original deadline. HTTP 429 and 503 respect Retry-After where the runtime supplies it. PulsePilot never replays a turn whose submission or outcome is unknown. Native approval pins its model and never retries or switches it during a decision. Insufficient quota can still produce a labeled deterministic investigation/report fallback, or halt native remediation before any change.

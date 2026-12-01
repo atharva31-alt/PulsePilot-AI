@@ -41,6 +41,10 @@ app.use('/api',(req,res,next)=>{
  if(req.method==='POST'&&(req.get('X-Pulse-Token')!==token||!req.is('application/json')))return res.status(403).json({error:'Invalid simulation session'});
  next();
 });
+app.post('/api/trueforge/approval-check',async(req,res)=>{
+ if(!z.strictObject({}).safeParse(req.body).success)return res.status(400).json({error:'The connector check takes no input'});
+ res.json(native?await native.check():{state:'disabled',message:'Native approval is disabled.',checkedAt:new Date().toISOString()});
+});
 app.get('/api/trueforge/status',async(_req,res)=>res.json(await trueforge.check()));
 app.post('/api/trueforge/test',async(req,res)=>{
  if(!z.strictObject({}).safeParse(req.body).success)return res.status(400).json({error:'The runtime test takes no input'});
@@ -79,6 +83,12 @@ app.get('/api/incidents/:id/report/:format',(req,res)=>{
  doc.fontSize(10).text(`${report.id}  |  ${report.severity}  |  ${report.status}  |  ${report.service}`);
  const section=(title,value)=>{doc.moveDown().fontSize(13).text(title);doc.moveDown(.3).fontSize(10).text(value);};
  const mode=report.executionMode||executionMode(report.investigation);
+ const modelCalls=report.investigation?.modelCalls||[];
+ if(modelCalls.length)section('Model execution',modelCalls.map(call=>{
+  const attempts=call.attempts?.map(a=>`${a.model}: ${a.state} (${a.schedulerWaitMs??0} ms queued)`).join(', ');
+  const usage=call.usage;
+  return `${call.stage}: ${call.status} · ${attempts||call.model||'No model selected'}${call.fallbackReason?' · fallback: '+call.fallbackReason:''}${usage?' · tokens in/out/thinking: '+[usage.total_input_tokens,usage.total_output_tokens,usage.total_reasoning_tokens].map(n=>n??'–').join('/') :''}`;
+ }).join('\n'));
  section('Execution mode',({ai_driven:'AI-driven investigation',hybrid:'Hybrid · AI and deterministic stages',deterministic:'Deterministic investigation'})[mode]);
  if(report.investigation?.fallbackReason)section('Investigation continuation',report.investigation.fallbackReason.replaceAll('_',' '));
  section('Executive summary',report.summary);
@@ -95,7 +105,10 @@ app.get('/api/incidents/:id/report/:format',(req,res)=>{
   report.nativeApproval.approvalId&&`Approval event: ${report.nativeApproval.approvalId}`,
   report.nativeApproval.sessionId&&`Session: ${report.nativeApproval.sessionId}`,
   report.nativeApproval.turnId&&`Turn: ${report.nativeApproval.turnId}`,
-  report.nativeApproval.requestedAt&&`Requested: ${report.nativeApproval.requestedAt}`
+  report.nativeApproval.requestedAt&&`Requested: ${report.nativeApproval.requestedAt}`,
+  report.nativeApproval.model&&`Pinned model: ${report.nativeApproval.model}`,
+  report.nativeApproval.requestSchedulerWaitMs!=null&&`Request queue: ${report.nativeApproval.requestSchedulerWaitMs} ms`,
+  report.nativeApproval.decisionSchedulerWaitMs!=null&&`Decision queue: ${report.nativeApproval.decisionSchedulerWaitMs} ms`
  ].filter(Boolean).join('\n'));
  section('Remediation and approval',`${report.proposal?.summary||'No remediation proposed'}\nExecuted: ${!!report.executed} • Rolled back: ${!!report.rolledBack}\n${report.audit.map(a=>`${a.time} ${a.action} [${a.source||'local'}] ${a.approvalId||''} ${a.decisionId||''} ${a.decidedAt||''} ${a.note||''}`).join('\n')}`);
  section('Sandbox',report.sandbox.flatMap(run=>[run.proposal.summary,...run.tests.map(t=>`${t.passed?'PASS':'FAIL'}  ${t.name}`)]).join('\n')||'No tests run');

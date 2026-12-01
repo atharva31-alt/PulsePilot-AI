@@ -22,7 +22,7 @@ export function Workflow({incident}:{incident?:Incident}){
  const node=incident.nodes[selected]
  return <><Panel title={incident.title} action={<Badge value={incident.status}/>}>
   <div className="annotation" role="status"><strong>{investigationMode(incident.investigation)}</strong>{incident.investigation?.model&&<code>{incident.investigation.model}</code>}{incident.investigation?.fallbackReason&&<span>{incident.investigation.fallbackReason.replaceAll('_',' ')}</span>}</div>
-  <div className="annotation"><strong>{approvalLabel(incident.approvalMode)}</strong>{incident.nativeApproval&&<span>{format(incident.nativeApproval.status)}</span>}{incident.nativeApproval?.approvalId&&<code>{incident.nativeApproval.approvalId}</code>}</div>
+  <div className="annotation"><strong>{approvalLabel(incident.approvalMode)}</strong>{incident.nativeApproval&&<span>{format(incident.nativeApproval.status)}{incident.nativeApproval.model&&` · ${incident.nativeApproval.model}`}{incident.nativeApproval.decisionSchedulerWaitMs!=null&&` · ${incident.nativeApproval.decisionSchedulerWaitMs} ms decision queue`}</span>}{incident.nativeApproval?.approvalId&&<code>{incident.nativeApproval.approvalId}</code>}</div>
   {!!incident.investigation?.modelCalls?.length&&<details className="panel-body" open={incident.investigation.modelCalls.some(call=>['timeout','time_budget','cancelled'].includes(call.status))}>
    <summary>TrueForge timing and cancellation</summary>
    {incident.investigation.modelCalls.map(call=><div className="record" key={call.stage}>
@@ -30,6 +30,9 @@ export function Workflow({incident}:{incident?:Incident}){
      <p>{call.phase&&<>{call.phase} · </>}{call.elapsedMs!=null&&<>{(call.elapsedMs/1000).toFixed(1)} s elapsed · </>}{(call.timeoutMs/1000).toFixed(1)} s timeout · {((call.remainingMs??call.budgetAtStartMs)/1000).toFixed(1)} s active budget {call.remainingMs==null?'at start':'remaining'}</p>
      {call.turnElapsedMs!=null&&<p>Turn observed for {(call.turnElapsedMs/1000).toFixed(1)} s{call.thinkingLevel&&` · Gemini thinking: ${call.thinkingLevel}`}{call.thinkingBudget!=null&&` · Gemini thinking budget: ${call.thinkingBudget} tokens`}</p>}
      {call.promptBytes!=null&&<p>{call.promptBytes} prompt bytes · {call.responseFormat}{call.sessionCreationMs!=null&&` · session setup ${call.sessionCreationMs} ms`}</p>}
+     {call.attempts?.map((attempt,index)=><p key={index}>{attempt.model} · {format(attempt.state)} · {attempt.elapsedMs} ms{attempt.schedulerWaitMs!=null&&` · ${attempt.schedulerWaitMs} ms queued`}{attempt.observedIterations&&` · ${attempt.observedIterations} observed model messages`}</p>)}
+     {call.fallbackReason&&<p>Fallback · {format(call.fallbackReason)}</p>}
+     {call.usage&&<p>Tokens in / out / thinking · {[call.usage.total_input_tokens,call.usage.total_output_tokens,call.usage.total_reasoning_tokens].map(n=>n??'—').join(' / ')}</p>}
      {call.runtimeTurnMs!=null&&<p>TrueForge turn duration {(call.runtimeTurnMs/1000).toFixed(1)} s</p>}
      {call.cancelTrigger&&<p>Cancel request {call.cancelRequest} · {call.cancelTrigger}</p>}
      {call.runtimeCancellationReason&&<p>TrueForge reported: {call.runtimeCancellationReason}</p>}

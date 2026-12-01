@@ -2,10 +2,7 @@
 
 **Detect. Diagnose. Resolve.**
 
-Team Yumi · Code Relay 5.0, IIT Bhubaneswar · Web2 – Agentic AI & Automation · Incident Response Agent
-
-- Atharva Anand, team leader · Graphic Era Deemed to be University, Dehradun
-- Kavya Tiwari, team member · KIET
+AI-powered incident detection, investigation and response.
 
 PulsePilot AI runs a local incident response exercise. Six specialized backend agents use synthetic telemetry to investigate a scenario, test a candidate, await a human decision, and verify simulated recovery. Incident state, decisions, reports and learned outcomes persist in SQLite.
 
@@ -49,6 +46,6 @@ tests/               Node tests and Playwright desktop/mobile journeys
 
 - [Architecture](ARCHITECTURE.md)
 - [API](API.md)
-- [Judge demo](DEMO_GUIDE.md)
+- [Guided demo](DEMO_GUIDE.md)
 - [Testing](TESTING.md)
 - [TrueForge and MCP](TRUEFORGE_INTEGRATION.md)

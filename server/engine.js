@@ -253,7 +253,7 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=
      if(remaining<1000)throw Error('No active time remains to request native approval');
      const request=await native.begin(i.proposal.id,remaining);
      if(state.get(i.id)!==i){await native.cancel(request);return;}
-     Object.assign(i.nativeApproval,request,{status:'pending'});
+     Object.assign(i.nativeApproval,request,{status:'pending',requestSchedulerWaitMs:request.schedulerWaitMs});
      event(i,`TrueForge tool.approval_required · ${request.approvalId}`,'warning');
     }catch{
      if(state.get(i.id)!==i)return;
@@ -393,7 +393,7 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=
    if(state.get(i.id)!==i||i.status!=='approving')throw Error('Native approval is no longer active');
    if(Date.now()>=i.deadline){expire(i);throw Error('Native approval expired');}
    if(request.binding!==operationBinding(i)||(action==='approve'&&!request.receiptAt))throw Error('Tested operation changed');
-   Object.assign(request,verified,{status:action==='approve'?'approved':'denied'});
+   Object.assign(request,verified,{status:action==='approve'?'approved':'denied',decisionSchedulerWaitMs:verified.schedulerWaitMs});
    return completeDecision(i,{...decision,...verified,receiptAt:request.receiptAt});
   }catch{
    if(state.get(i.id)===i&&i.status==='approving'){
