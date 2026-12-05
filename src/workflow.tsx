@@ -1,5 +1,5 @@
-import {createContext,useContext,useEffect,useMemo,useRef,useState} from 'react'
-import {Background,Controls,Handle,MarkerType,Position,ReactFlow,useNodesInitialized,useReactFlow,type NodeProps,type Node} from '@xyflow/react'
+import {createContext,useContext,useLayoutEffect,useMemo,useRef,useState} from 'react'
+import {Background,Controls,Handle,MarkerType,Position,ReactFlow,getViewportForBounds,type Viewport,type NodeProps,type Node} from '@xyflow/react'
 import {Bot,CodeXml,GitBranch} from 'lucide-react'
 import '@xyflow/react/dist/style.css'
 import {MemoryEvidence} from './screens'
@@ -45,31 +45,24 @@ const failureExplanation:Record<string,string>={
  cancelled:'The runtime turn was cancelled.'
 }
 
-function InitialFit({container}:{container:React.RefObject<HTMLDivElement|null>}){
- const {fitView}=useReactFlow()
- const initialized=useNodesInitialized()
- const fitted=useRef(false)
- useEffect(()=>{
-  const element=container.current
-  if(!element||!initialized||fitted.current)return
-  let frame=0
-  const observer=new ResizeObserver(([entry])=>{
-   cancelAnimationFrame(frame)
-   if(entry.contentRect.width&&entry.contentRect.height)frame=requestAnimationFrame(()=>{
-    if(fitted.current)return
-    fitted.current=true
-    observer.disconnect()
-    void fitView(fitOptions)
-   })
-  })
-  observer.observe(element)
-  return ()=>{observer.disconnect();cancelAnimationFrame(frame)}
- },[container,fitView,initialized])
- return null
-}
 export function Workflow({incident}:{incident?:Incident}){
  const [selected,setSelected]=useState(0)
  const canvas=useRef<HTMLDivElement>(null)
+ const [initialViewport,setInitialViewport]=useState<Viewport>()
+ const hasIncident=!!incident
+ useLayoutEffect(()=>{
+  const element=canvas.current
+  if(!hasIncident||!element||initialViewport)return
+  const observer=new ResizeObserver(([entry])=>{
+   const {width,height}=entry.contentRect
+   if(!width||!height)return
+   const bounds={x:0,y:0,width:Math.max(...positions.map(([x])=>x))+208,height:Math.max(...positions.map(([,y])=>y))+128}
+   setInitialViewport(getViewportForBounds(bounds,width,height,.4,fitOptions.maxZoom,fitOptions.padding))
+   observer.disconnect()
+  })
+  observer.observe(element)
+  return ()=>observer.disconnect()
+ },[hasIncident,initialViewport])
  const stages=incident?.nodes.map(node=>node.title).join('\u0000')
  const nodes=useMemo(()=>stages?.split('\u0000').map((title,id)=>({
   id:String(id),type:'agent',position:{x:positions[id][0],y:positions[id][1]},data:{},draggable:false,ariaLabel:title
@@ -110,11 +103,10 @@ export function Workflow({incident}:{incident?:Incident}){
    </div>)}
   </details>}
   <div className="flow" ref={canvas} aria-label="Agent execution graph">
-   <AgentStages.Provider value={incident.nodes}><ReactFlow nodes={nodes} edges={edges} nodeTypes={nodeTypes} onNodeClick={(_e,n)=>setSelected(Number(n.id))} minZoom={.4} maxZoom={1.8} nodesConnectable={false}>
+   {initialViewport&&<AgentStages.Provider value={incident.nodes}><ReactFlow nodes={nodes} edges={edges} nodeTypes={nodeTypes} defaultViewport={initialViewport} onNodeClick={(_e,n)=>setSelected(Number(n.id))} minZoom={.4} maxZoom={1.8} nodesConnectable={false}>
     <Background gap={20} size={1.6} color="var(--flow-dot)"/>
     <Controls position="top-right" showInteractive={false} fitViewOptions={fitOptions}/>
-    <InitialFit container={canvas}/>
-   </ReactFlow></AgentStages.Provider>
+   </ReactFlow></AgentStages.Provider>}
   </div>
   <div className="stage-strip" role="group" aria-label="Select workflow stage">
    {incident.nodes.map(n=>{

@@ -52,8 +52,8 @@ Execution uses JavaScript functions with fixed synthetic inputs and controlled f
 ### Phase 6.3 workflow and terminal-state changes
 
 - Graph geometry is tied to the selected incident. Live stage data updates the
-  node cards separately. Automatic fitting waits for measured nodes on a visible
-  canvas and runs once per incident view. The graph controls provide manual fit.
+  node cards separately. The initial viewport fits the fixed node geometry after the canvas has a
+  measurable size and runs once per incident view. The graph controls provide manual fit.
 - Terminal snapshots reconcile outcome statuses and include them in JSON and PDF
   reports. Reading historical SQLite records uses the same reconciliation without
   a schema migration. Report and memory status tracks asynchronous work while

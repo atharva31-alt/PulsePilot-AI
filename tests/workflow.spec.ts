@@ -1,16 +1,17 @@
 import {expect,test,type Page} from '@playwright/test'
 
-async function visibleNodes(page:Page){
- return page.locator('.react-flow__node').evaluateAll(nodes=>{
+async function visibleNodes(page:Page,fullyFitted=false){
+ return page.locator('.react-flow__node').evaluateAll((nodes,fullyFitted)=>{
   const canvas=document.querySelector('.flow')!.getBoundingClientRect()
   return nodes.filter(node=>{
    const box=node.getBoundingClientRect()
    const style=getComputedStyle(node)
+   if(fullyFitted&&(box.left<canvas.left||box.right>canvas.right||box.top<canvas.top||box.bottom>canvas.bottom))return false
    return box.width>30&&box.height>25&&style.visibility==='visible'&&Number(style.opacity)>0&&
     Math.min(box.right,canvas.right)-Math.max(box.left,canvas.left)>25&&
     Math.min(box.bottom,canvas.bottom,innerHeight)-Math.max(box.top,canvas.top,0)>20
   }).length
- })
+ },fullyFitted)
 }
 
 test('workflow preserves the viewport across SSE and fits a newly selected incident',async({page,request},info)=>{
@@ -27,7 +28,7 @@ test('workflow preserves the viewport across SSE and fits a newly selected incid
  await page.goto('/#live-agent-workflow?id='+checkout)
  const canvas=page.locator('.flow')
  await canvas.scrollIntoViewIfNeeded()
- await expect.poll(()=>visibleNodes(page)).toBe(13)
+ await expect.poll(()=>visibleNodes(page,true)).toBe(13)
  const viewport=page.locator('.react-flow__viewport')
  await page.locator('.react-flow__controls-zoomin').click()
  const box=(await canvas.boundingBox())!
@@ -56,10 +57,10 @@ test('workflow preserves the viewport across SSE and fits a newly selected incid
  const next=await launch('cache','sandbox')
  await page.getByRole('combobox',{name:'Select incident'}).selectOption(next)
  await canvas.scrollIntoViewIfNeeded()
- await expect.poll(()=>visibleNodes(page)).toBe(13)
+ await expect.poll(()=>visibleNodes(page,true)).toBe(13)
  await expect(page.getByRole('group',{name:'Select workflow stage'}).getByRole('button',{name:'Sandbox testing Failed'})).toBeVisible()
  await expect(page.getByRole('button',{name:'View report'})).toBeVisible()
- await expect.poll(()=>visibleNodes(page)).toBe(13)
+ await expect.poll(()=>visibleNodes(page,true)).toBe(13)
 })
 test('advanced simulation options are keyboard accessible and produce a terminal timeout',async({page,request})=>{
  const {token}=await (await request.get('/api/state')).json()
@@ -89,6 +90,6 @@ test('advanced simulation options are keyboard accessible and produce a terminal
  expect(incidents[0].nodes[2].tools[0].status).toBe('error')
  if(await page.locator('.flow').isVisible()){
   await page.locator('.flow').scrollIntoViewIfNeeded()
-  await expect.poll(()=>visibleNodes(page)).toBe(13)
+  await expect.poll(()=>visibleNodes(page,true)).toBe(13)
  }
 })
