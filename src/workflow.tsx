@@ -1,24 +1,54 @@
-import {useState} from 'react'
-import {Background,Controls,Handle,Position,ReactFlow,type NodeProps,type Node} from '@xyflow/react'
+import {useEffect,useRef,useState} from 'react'
+import {Background,Controls,Handle,MarkerType,Position,ReactFlow,useReactFlow,type NodeProps,type Node} from '@xyflow/react'
 import {Bot,CodeXml,GitBranch} from 'lucide-react'
 import '@xyflow/react/dist/style.css'
 import {Badge,Empty,Panel,Timeline} from './ui'
 import {approvalLabel,format,investigationMode,type AgentNode,type Incident} from './model'
 
-const positions=[[0,66],[232,66],[464,0],[464,132],[696,66],[928,66],[928,286],[696,286],[464,286],[232,286],[0,286],[0,450],[232,450]]
+const positions=[[0,76],[244,76],[488,0],[488,152],[732,76],[976,76],[976,310],[732,310],[488,310],[244,310],[0,310],[0,478],[244,478]]
 const pairs=[[0,1],[1,2],[1,3],[2,4],[3,4],[4,5],[5,6],[6,7],[7,8],[8,9],[9,10],[10,11],[11,12]]
 function AgentCard({data}:NodeProps<Node<AgentNode>>){
  const reverse=data.id>=6&&data.id<=10
+ const approvalPending=data.id===9&&data.status==='waiting'
  const input=data.id===6||data.id===11?Position.Top:reverse?Position.Right:Position.Left
  const output=data.id===5||data.id===10?Position.Bottom:reverse?Position.Left:Position.Right
- return <div className={'flow-node '+data.status}><Handle type="target" position={input}/><small><Bot size={14}/>{data.agent}</small><strong>{data.title}</strong><div><Badge value={data.status}/><span>{data.duration!=null?`${(data.duration/1000).toFixed(2)} s`:''}</span></div><Handle type="source" position={output}/></div>
+ return <div className={'flow-node '+data.status+(approvalPending?' approval-pending':'')}>
+  {data.id!==0&&<Handle type="target" position={input}/>}
+  <small><Bot size={15}/>{data.agent}</small>
+  <strong>{data.title}</strong>
+  <div><Badge value={approvalPending?'awaiting_approval':data.status}/>{data.duration!=null&&<span>{(data.duration/1000).toFixed(2)} s</span>}</div>
+  {data.id!==12&&<Handle type="source" position={output}/>}
+ </div>
 }
 const nodeTypes={agent:AgentCard}
+const fitOptions={maxZoom:1,padding:'26px'} as const
+
+function FitOnResize({container}:{container:React.RefObject<HTMLDivElement|null>}){
+ const {fitView}=useReactFlow()
+ useEffect(()=>{
+  const element=container.current
+  if(!element)return
+  let frame=0
+  const observer=new ResizeObserver(([entry])=>{
+   cancelAnimationFrame(frame)
+   if(entry.contentRect.width&&entry.contentRect.height)frame=requestAnimationFrame(()=>void fitView(fitOptions))
+  })
+  observer.observe(element)
+  return ()=>{observer.disconnect();cancelAnimationFrame(frame)}
+ },[container,fitView])
+ return null
+}
 export function Workflow({incident}:{incident?:Incident}){
  const [selected,setSelected]=useState(0)
+ const canvas=useRef<HTMLDivElement>(null)
  if(!incident)return <Panel title="Workflow canvas"><Empty title="No active workflow">Simulate an incident to inspect its agent execution.</Empty></Panel>
  const nodes=incident.nodes.map(n=>({id:String(n.id),type:'agent',position:{x:positions[n.id][0],y:positions[n.id][1]},data:n,draggable:false,ariaLabel:n.title}))
- const edges=pairs.map(([source,target])=>({id:`${source}-${target}`,source:String(source),target:String(target),type:'smoothstep',animated:incident.nodes[target].status==='running',style:{stroke:incident.nodes[source].status==='completed'?'var(--flow-complete)':'var(--flow-edge)',strokeWidth:2}}))
+ const edges=pairs.map(([source,target])=>{
+  const active=incident.nodes[target].status==='running'
+  const stroke=active?'var(--flow-active)':incident.nodes[source].status==='completed'?'var(--flow-complete)':'var(--flow-edge)'
+  return {id:`${source}-${target}`,source:String(source),target:String(target),type:'smoothstep',animated:active,pathOptions:{offset:12,borderRadius:7},
+   style:{stroke,strokeWidth:2.4},markerEnd:{type:MarkerType.ArrowClosed,color:stroke,width:16,height:16}}
+ })
  const node=incident.nodes[selected]
  const delegation=incident.investigation?.delegations
  const delegationFallback=incident.investigation?.delegationFallback
@@ -43,7 +73,21 @@ export function Workflow({incident}:{incident?:Incident}){
     </div>
    </div>)}
   </details>}
-  <div className="flow" aria-label="Agent execution graph"><ReactFlow nodes={nodes} edges={edges} nodeTypes={nodeTypes} onNodeClick={(_e,n)=>setSelected(Number(n.id))} fitView fitViewOptions={{maxZoom:1,padding:.14}} minZoom={.15} maxZoom={1.5} nodesConnectable={false}><Background gap={19}/><Controls showInteractive={false}/></ReactFlow></div><div className="stage-strip" aria-label="Select workflow stage">{incident.nodes.map(n=><button key={n.id} type="button" onClick={()=>setSelected(n.id)} aria-pressed={selected===n.id} title={n.title}><span className={'stage-dot '+n.status}/>{n.title}<span className="stage-status">{format(n.status)}</span></button>)}</div>
+  <div className="flow" ref={canvas} aria-label="Agent execution graph">
+   <ReactFlow nodes={nodes} edges={edges} nodeTypes={nodeTypes} onNodeClick={(_e,n)=>setSelected(Number(n.id))} fitView fitViewOptions={fitOptions} minZoom={.4} maxZoom={1.8} nodesConnectable={false}>
+    <Background gap={20} size={1.6} color="var(--flow-dot)"/>
+    <Controls position="top-right" showInteractive={false}/>
+    <FitOnResize container={canvas}/>
+   </ReactFlow>
+  </div>
+  <div className="stage-strip" role="group" aria-label="Select workflow stage">
+   {incident.nodes.map(n=>{
+    const status=n.id===9&&n.status==='waiting'?'awaiting_approval':n.status
+    return <button key={n.id} type="button" onClick={()=>setSelected(n.id)} aria-pressed={selected===n.id}>
+     <span className={'stage-dot '+status} aria-hidden="true"/><span>{n.title}</span><span className="stage-status">{format(status)}</span>
+    </button>
+   })}
+  </div>
  </Panel>
  <Panel title="TrueForge delegation" action={<span className="micro-label">Orchestrator · main</span>}>
   <div className="panel-body">
