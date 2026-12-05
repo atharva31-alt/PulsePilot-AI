@@ -30,7 +30,7 @@ const stageTimeouts=Object.fromEntries(['plan','assess','conclude','report'].fla
  return reasoning&&value?[[stage,timeoutSetting.parse(value)]]:[];
 }));
 const engine=createEngine(database,650,localNarrator(process.env.OLLAMA_MODEL),reasoning,{
- callMs,stageTimeouts,nativeSubagents:!!reasoning&&process.env.TRUEFORGE_NATIVE_SUBAGENTS==='true',modelPlanning:process.env.TRUEFORGE_MODEL_PLANNING==='true'
+ callMs,stageTimeouts,memorySearchTimeoutMs:reasoning&&process.env.TRUEFORGE_MEMORY_AGENT_ID?.trim()?timeoutSetting.parse(process.env.TRUEFORGE_MEMORY_SEARCH_TIMEOUT_MS??20000):undefined,nativeSubagents:!!reasoning&&process.env.TRUEFORGE_NATIVE_SUBAGENTS==='true',modelPlanning:process.env.TRUEFORGE_MODEL_PLANNING==='true'
 },native,reasoning?createNativeMemory(trueforge.approvalTransport,process.env.TRUEFORGE_MEMORY_AGENT_ID?.trim()):null);
 const app=express();
 const token=randomUUID();
@@ -99,8 +99,9 @@ ${child.finding?.summary||child.failure||''} ${child.finding?.references.join(',
   const read=report.memoryRead,write=report.memoryWrite;
   section('Incident memory',[
    read&&`${read.source} retrieval · ${read.status}${read.reason?' · '+read.reason:''}`,
+   read?.timings&&Object.entries(read.timings).filter(([,ms])=>ms!=null).map(([name,ms])=>name.replace(/Ms$/,'')+' '+ms+' ms').join(' · '),
    read?.timestamp&&`Retrieved ${read.timestamp} · event ${read.eventId}`,
-   ...((read?.related||[]).map(item=>`Related incident ${item.incidentId} · ${item.priorOutcome} · ${item.key}`)),
+   ...((read?.related||[]).map(item=>`Related incident ${item.incidentId} · ${item.priorOutcome}${item.key?' · '+item.key:''}`)),
    read?.includedInAssessment&&'Historical findings provided to the Orchestrator.',
    write&&`Native write · ${write.status}${write.reason?' · '+write.reason:''}${write.timestamp?' · '+write.timestamp:''}${write.key?' · '+write.key:''}`
   ].filter(Boolean).join('\n'));

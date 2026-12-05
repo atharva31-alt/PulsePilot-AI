@@ -1,4 +1,4 @@
-import {memoryNote} from './native-memory.js';
+import {memoryNote,memorySearchQuery} from './native-memory.js';
 import {DatabaseSync} from 'node:sqlite';
 import {EventEmitter} from 'node:events';
 import {randomUUID} from 'node:crypto';
@@ -11,7 +11,7 @@ import {propose,sandbox} from './agents/fix-test.js';
 import {execute} from './tools.js';
 import {compileReport,executionMode} from './reporting.js';
 import {InvestigationFailure,initialReadPlan,investigationContext,publicDiagnosis,readStages} from './investigation.js';
-import {reasoningBudget} from './reasoning-budget.js';
+import {reasoningBudget,memorySearchBudget} from './reasoning-budget.js';
 import {operationBinding} from './native-approval.js';
 
 export const stages=[
@@ -57,30 +57,35 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=
   finally{n.duration=Date.now()-n.start;save(i);}
  }
  async function writeMemory(i,record){
-  const {key,text}=memoryNote(i);
+  const {key,text,finding}=memoryNote(i);
   const result=await nativeMemory('memory_add',{content:text},12000);
   if(state.get(i.id)!==i)return;
-  record.nativeMemory={...result,key,finding:JSON.parse(text.slice(key.length+1))};
+  record.nativeMemory={...result,key,finding};
   db.prepare('UPDATE memory SET data=? WHERE id=?').run(JSON.stringify(record),i.id);
   i.memoryWrite=record.nativeMemory;
   i.report.memoryWrite=i.memoryWrite;
   event(i,result.status==='verified'?'TrueForge Memory · write accepted; indexing is asynchronous':'Incident Memory · Local SQLite write retained');
  }
  async function readMemory(i){
-  const history=memory().filter(m=>m.scenario===i.scenario.id&&m.service===i.service&&!m.seeded).slice(0,4);
-  const local=history.map(m=>({incidentId:m.id,service:m.service,priorOutcome:m.outcome,createdAt:m.createdAt}));
-  const candidates=history.filter(m=>m.nativeMemory?.status==='verified'&&m.nativeMemory.key);
+  const history=memory().filter(m=>m.scenario===i.scenario.id&&m.service===i.service&&!m.seeded);
+  const local=history.slice(0,4).map(m=>({incidentId:m.id,service:m.service,priorOutcome:m.outcome,createdAt:m.createdAt}));
+  const candidates=history.filter(m=>m.nativeMemory?.status==='verified'&&m.nativeMemory.key).slice(0,4);
   if(!candidates.length){
    i.memoryRead={status:'fallback',source:'Local SQLite',reason:'no_matching_native_writes',related:local};
    return local;
   }
-  const query='Find memory about '+i.service+' '+i.scenario.id+' containing these incident keys: '+candidates.map(m=>m.nativeMemory.key).join(' ');
-  const {keys,...receipt}=await nativeMemory('memory_search',{query,limit:8},6000);
+  const {timeoutMs}=memorySearchBudget(activeMs(i),budgetOptions);
+  if(timeoutMs<500){
+   i.memoryRead={status:'fallback',source:'Local SQLite',reason:'investigation_budget_exhausted',related:local};
+   return local;
+  }
+  const {keys,...receipt}=await nativeMemory('memory_search',{query:memorySearchQuery(i,candidates),limit:12},timeoutMs);
+  const matchStart=performance.now();
   if(state.get(i.id)!==i)return [];
-  const related=candidates.filter(m=>keys?.includes(m.nativeMemory.key)&&m.nativeMemory.sessionId!==receipt.sessionId)
-   .map(m=>({incidentId:m.id,service:m.service,priorOutcome:m.outcome,key:m.nativeMemory.key,createdAt:m.createdAt,finding:m.nativeMemory.finding}));
-  i.memoryRead={...receipt,source:related.length?'TrueForge':'Local SQLite',related:related.length?related:local,
-   ...(related.length?{}:{status:'fallback',reason:receipt.reason||'no_verified_match'})};
+  const related=receipt.status==='verified'?candidates.filter(m=>keys?.includes(m.nativeMemory.key)&&m.nativeMemory.sessionId!==receipt.sessionId)
+   .map(m=>({incidentId:m.id,service:m.service,priorOutcome:m.outcome,key:m.nativeMemory.key,createdAt:m.createdAt,finding:m.nativeMemory.finding})):[];
+  i.memoryRead={...receipt,timings:{...receipt.timings,matchMs:Math.round(performance.now()-matchStart)},source:related.length?'TrueForge':'Local SQLite',related:related.length?related:local,
+   ...(related.length?{}:{status:'fallback',reason:receipt.reason||(keys?.length?'unmatched_signature':'missing_signature_key')})};
   event(i,related.length?'TrueForge Memory · related incident matched':'Incident Memory · Local SQLite fallback');
   return related.length?related:local;
  }
@@ -241,7 +246,7 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=
    const results=entries.map(entry=>read(entry,n));
    return {summary:results.map(item=>item.summary).join(' · '),references:results.flatMap(item=>item.references)};
   },true)));
-  const historical=nativeMemory&&activeMs(i)<35000?await readMemory(i):[];
+  const historical=nativeMemory?await readMemory(i):[];
   const assessmentContext={...context(),historical};
   const assessBudget=reasoningBudget('assess',activeMs(i),budgetOptions).timeoutMs;
   const allowFollowUp=Object.keys(assessmentContext.availableTools).length>0&&reasoningBudget('conclude',activeMs(i)+assessBudget,budgetOptions).timeoutMs>=10000;

@@ -130,6 +130,14 @@ export function MemoryEvidence({incident}:{incident:Incident}){
  return <Panel title="Incident memory"><div className="panel-body">
   {read&&<div className="record"><div><strong>{read.source} · {format(read.status)}</strong>
    {read.reason&&<p>{format(read.reason)}</p>}
+   {read.factCount!=null&&<p>Search returned {read.factCount} facts · {read.activeFactCount} active</p>}
+   {read.timings&&<details><summary>Retrieval timing</summary>
+    <p>{[
+     ['Total',read.timings.totalMs],['Budget',read.timings.budgetMs],['Quota wait',read.timings.quotaWaitMs],
+     ['Turn',read.timings.turnMs],['Before memory tool',read.timings.beforeToolMs],['Provider tool',read.timings.providerToolMs],
+     ['After memory tool',read.timings.afterToolMs],['Validation',read.timings.validationMs],['Signature matching',read.timings.matchMs]
+    ].filter(([,ms])=>ms!=null).map(([label,ms])=>`${label} ${ms} ms`).join(' · ')}</p>
+   </details>}
    {read.timestamp&&<p>Retrieved {date(read.timestamp)} · <code>{read.eventId}</code></p>}
    {read.includedInAssessment&&<p>Provided to the Orchestrator as historical context.</p>}
    {read.related?.map(item=><p key={item.incidentId}><code>{item.incidentId}</code> · {format(item.priorOutcome)}{item.finding&&` · ${item.finding.diagnosis} · ${item.finding.setting}`}</p>)}

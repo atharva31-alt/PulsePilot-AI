@@ -3,7 +3,7 @@ import {test} from 'node:test';
 import {createEngine} from '../server/engine.js';
 import {createInvestigation} from '../server/investigation.js';
 import {execute} from '../server/tools.js';
-import {reasoningBudget} from '../server/reasoning-budget.js';
+import {reasoningBudget,memorySearchBudget} from '../server/reasoning-budget.js';
 
 const model='google-gemini/test-double';
 const configRead={name:'inspect_config',reason:'Compare the previous and active settings.'};
@@ -304,7 +304,11 @@ test('assessment accepts one JSON fence and keeps unknown evidence out of redact
   error.diagnostics.validationIssue==='unknown_or_conflicting_evidence'&&!JSON.stringify(error).includes(supporting[0]));
 });
 
-test('memory provider failure retains SQLite history and cannot approve remediation',async t=>{
+for(const [name,result,reason] of [
+ ['provider unavailable',{status:'unavailable',reason:'provider_unavailable'},'provider_unavailable'],
+ ['unmatched signature',{status:'verified',keys:['PPMEM'+'A'.repeat(24)],sessionId:'read-session'},'unmatched_signature']
+]){
+test(`memory retrieval with ${name} retains SQLite history and cannot approve remediation`,async t=>{
  const operations=[];
  const calls=[];
  const runtime={async reason({input}){
@@ -314,7 +318,7 @@ test('memory provider failure retains SQLite history and cannot approve remediat
  }};
  const nativeMemory=async(tool)=>{
   operations.push(tool);
-  return tool==='memory_add'?{status:'verified',sessionId:'write-session'}:{status:'unavailable',reason:'provider_unavailable'};
+  return tool==='memory_add'?{status:'verified',sessionId:'write-session'}:result;
  };
  const engine=createEngine(':memory:',2,null,createInvestigation(runtime),{},null,nativeMemory);
  t.after(()=>engine.close());
@@ -326,8 +330,17 @@ test('memory provider failure retains SQLite history and cannot approve remediat
  await until(engine,()=>second.status==='awaiting_approval');
  assert.deepEqual(operations,['memory_add','memory_search']);
  assert.equal(second.memoryRead.source,'Local SQLite');
- assert.equal(second.memoryRead.reason,'provider_unavailable');
+ assert.equal(second.memoryRead.reason,reason);
  assert.equal(calls.filter(call=>call.task==='assess').at(-1).context.historical[0].incidentId,first.id);
  assert.equal(second.applied,undefined);
  assert.equal(engine.snapshot().nativeMemoryStatus,'unverified');
+});
+
+}
+
+test('memory retrieval reserves time for assessment, safety checks and reporting',()=>{
+ assert.equal(memorySearchBudget(0).timeoutMs,20000);
+ assert.equal(memorySearchBudget(0,{memorySearchTimeoutMs:12000}).timeoutMs,12000);
+ assert.equal(memorySearchBudget(55000).timeoutMs,6000);
+ assert.equal(memorySearchBudget(65000).timeoutMs,0);
 });

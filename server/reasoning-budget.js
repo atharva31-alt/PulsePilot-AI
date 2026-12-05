@@ -10,3 +10,10 @@ export function reasoningBudget(stage,activeMs,{
  const timeoutMs=Math.max(0,Math.min(stageLimitMs,remainingMs-reserveMs));
  return {remainingMs,timeoutMs};
 }
+
+// Use the pre-assessment reserve for an optional memory read as well as for planning.
+export function memorySearchBudget(activeMs,options={}){
+ return reasoningBudget('plan',activeMs,{...options,stageTimeouts:{
+  ...options.stageTimeouts,plan:options.memorySearchTimeoutMs??20000
+ }});
+}
