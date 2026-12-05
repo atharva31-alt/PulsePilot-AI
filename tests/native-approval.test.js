@@ -74,6 +74,7 @@ test('verified denial prevents receipts and execution',async t=>{
  const i=await pending(engine);
  await engine.decide(i.id,request('reject',i));
  assert.equal(i.status,'rejected');
+ assert.deepEqual(i.nodes.slice(9).map(node=>node.status),['rejected','blocked','blocked','completed']);
  assert.equal(i.nativeApproval.status,'denied');
  assert.equal(i.report.executed,false);
 });
@@ -83,6 +84,7 @@ test('expired native approval cannot be approved',async t=>{
  const i=await pending(engine,{timeout:1});
  await wait(()=>i.status==='timed_out');
  assert.equal(i.nativeApproval.status,'expired');
+ assert.deepEqual(i.nodes.slice(9).map(node=>node.status),['timed_out','blocked','blocked','completed']);
  assert.throws(()=>engine.decide(i.id,request('approve',i)),/no longer pending/);
  assert.equal(i.report.executed,false);
 });

@@ -1,4 +1,5 @@
 import {test} from 'node:test';
+import {DatabaseSync} from 'node:sqlite';
 import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -66,6 +67,34 @@ test('rejecting preserves impact and persists the decision',async t=>{
  assert.equal(reopened.get(i.id).applied,undefined);
  assert.equal(reopened.snapshot().memory[0].outcome,'rejected');
 });
+test('older terminal SQLite records get reconciled without changing their stored evidence',async t=>{
+ const directory=mkdtempSync(join(tmpdir(),'pulse-history-'));
+ const path=join(directory,'test.sqlite');
+ t.after(()=>rmSync(directory,{recursive:true,force:true}));
+ let engine=createEngine(path,1);
+ let id;
+ try{
+  const incident=engine.create();
+  id=incident.id;
+  await wait(engine,incident,'awaiting_approval');
+  engine.decide(id,{action:'reject',proposalId:incident.proposal.id});
+ }finally{engine.close();}
+ const db=new DatabaseSync(path);
+ const stored=JSON.parse(db.prepare('SELECT data FROM incidents WHERE id=?').get(id).data);
+ stored.nodes[9].status='completed';
+ stored.nodes.slice(10).forEach(node=>{node.status='queued';});
+ delete stored.report.stages;
+ db.prepare('UPDATE incidents SET data=? WHERE id=?').run(JSON.stringify(stored),id);
+ db.close();
+ engine=createEngine(path,1);
+ try{
+  const incident=engine.get(id);
+  assert.deepEqual(incident.nodes.slice(9).map(node=>node.status),['rejected','blocked','blocked','completed']);
+  assert.deepEqual(incident.evidence,stored.evidence);
+  assert.deepEqual(incident.audit,stored.audit);
+  assert.equal(incident.report.stages[12].status,'completed');
+ }finally{engine.close();}
+});
 test('approval expiration prevents a late decision',async t=>{
  const engine=setup(t);
  const i=engine.create({timeout:1});
@@ -92,7 +121,8 @@ test('three sandbox failures result in escalation without approval',async t=>{
  await wait(engine,i,'escalated');
  assert.equal(i.sandbox.length,3);
  assert.ok(i.sandbox.every(run=>!run.passed));
- assert.equal(i.nodes[9].status,'queued');
+ assert.deepEqual(i.nodes.slice(8).map(node=>node.status),['failed','blocked','blocked','blocked','completed']);
+ assert.deepEqual(i.report.stages.map(stage=>stage.status),i.nodes.map(node=>node.status));
 });
 test('candidate fallback progresses only after passing',async t=>{
  const engine=setup(t);
@@ -118,6 +148,10 @@ test('failed recovery restores synthetic snapshot and escalates',async t=>{
  assert.deepEqual(i.nodes[11].tools.map(c=>c.name),['verify_recovery','rollback_remediation','verify_recovery']);
  assert.equal(i.rolledBack,true);
  assert.equal(i.recovery.rollback.intact,true);
+ assert.equal(i.recovery.first.passed,false);
+ assert.deepEqual(i.nodes.slice(10).map(node=>node.status),['rolled_back','failed','completed']);
+ assert.deepEqual(i.report.before,i.report.after);
+ assert.equal(i.report.executed,true);
  assert.equal(i.liveConfiguration,i.evidence.configuration.current);
  assert.equal(i.current.p95,2400);
 });

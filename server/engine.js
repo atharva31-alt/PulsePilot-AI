@@ -18,6 +18,32 @@ export const stages=[
  ['Alert received','Orchestrator'],['Investigation planning','Orchestrator'],['Log analysis','Log Detective'],['Metrics analysis','Metrics Analyst'],['Configuration inspection','Root Cause'],['Evidence correlation','Orchestrator'],['Root cause identification','Root Cause'],['Fix proposal','Fix and Test'],['Sandbox testing','Fix and Test'],['Human approval','Human operator'],['Remediation','Recovery and Verification'],['Recovery verification','Recovery and Verification'],['Report and memory update','Orchestrator']
 ];
 const finished=['resolved','rejected','timed_out','escalated'];
+// Reconcile terminal snapshots from both current runs and older SQLite records.
+function reconcileTerminalStages(i){
+ const [, , , , , , , , sandbox, approval, remediation, recovery, reporting]=i.nodes;
+ if(i.sandbox.length&&i.sandbox.every(run=>!run.passed))sandbox.status='failed';
+ if(i.status==='rejected')approval.status='rejected';
+ if(i.status==='timed_out')approval.status='timed_out';
+ if(i.rolledBack)remediation.status='rolled_back';
+ if(i.recovery?.first?.passed===false||i.recovery?.passed===false)recovery.status='failed';
+ if(i.report){
+  const pending=i.report.modelSummaryStatus==='pending'||i.memoryWrite?.status==='pending';
+  Object.assign(reporting,{status:pending?'running':'completed',output:{summary:pending
+   ?'Incident report available. Background report summary or memory update in progress.'
+   :i.memoryWrite?.status==='verified'?'Incident report saved. Native memory write verified.'
+   :'Incident report and Local SQLite memory saved.'}});
+ }
+ for(const node of i.nodes){
+  if(node.id===12&&i.report)continue;
+  if(node.status==='running')node.status='failed';
+  if(!['queued','waiting','awaiting_approval'].includes(node.status))continue;
+  const blocked=node.id>=9&&node.id<=11&&i.status!=='resolved';
+  Object.assign(node,{status:blocked?'blocked':'skipped',output:{summary:blocked
+   ?'A required safety check or approval did not succeed.'
+   :'Incident ended before this stage was needed.'}});
+ }
+ if(i.report)i.report.stages=i.nodes.map(({id,title,status})=>({id,title,status}));
+}
 const seeds=scenarios.map((s,index)=>({id:`HIST-00${index+1}`,title:s.title,scenario:s.id,service:s.service,severity:s.severity,synthetic:true,seeded:true,cause:s.cause,successfulFix:s.fix,attempts:[],audit:[],outcome:'resolved',lessons:`Validate ${s.key} before deployment.`}));
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=null,budgetOptions,native=null,nativeMemory=null){
@@ -33,6 +59,7 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=
  const matches=i=>memory().filter(m=>m.id!==i.id).map(m=>({...m,score:m.scenario===i.scenario?.id?100:m.service===i.service?70:m.severity===i.severity?25:0})).filter(m=>m.score>=70).sort((a,b)=>b.score-a.score).slice(0,4);
  function save(i){
   if(state.get(i.id)!==i)return;
+  if(finished.includes(i.status))reconcileTerminalStages(i);
   db.prepare('INSERT INTO incidents VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data').run(i.id,JSON.stringify(i));
   events.emit('change',i.id);
  }
@@ -40,7 +67,7 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=
   i.timeline.push({id:randomUUID(),time:new Date().toISOString(),message,level});
   save(i);
  }
- async function step(i,index,input,run,instant=false){
+ async function step(i,index,input,run,instant=false,{fallback=false,passed}={}){
   if(state.get(i.id)!==i)throw Error('Incident reset');
   const n=i.nodes[index];
   Object.assign(n,{status:'running',start:Date.now(),input,output:null,tools:[],error:null,duration:null,source:null,model:null});
@@ -51,9 +78,9 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=
    const result=run(n);
    n.output=result instanceof Promise?await result:result;
    if(state.get(i.id)!==i)throw Error('Incident reset');
-   n.status='completed';
+   n.status=passed&&!passed(n.output)?'failed':'completed';
    return n.output;
-  }catch(error){n.status='failed';n.error=error.message;throw error;}
+  }catch(error){n.status=fallback&&error.code?'running':'failed';n.error=fallback&&error.code?null:error.message;throw error;}
   finally{n.duration=Date.now()-n.start;save(i);}
  }
  async function writeMemory(i,record){
@@ -97,6 +124,12 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=
   if(i.investigation?.mode==='trueforge'&&!run)i.investigation.mode='hybrid';
   i.report=compileReport(i,summary);
   if(['trueforge','hybrid'].includes(i.investigation?.mode))i.report.modelSummaryStatus=run?'pending':'deterministic_fallback';
+  const nativePending=!!(nativeMemory&&run&&state.get(i.id)===i&&!i.memoryWrite);
+  if(nativePending){
+   i.memoryWrite={status:'pending'};
+   i.report.memoryWrite=i.memoryWrite;
+  }
+  reconcileTerminalStages(i);
   const record={id:i.id,createdAt:i.closedAt,title:i.title,scenario:i.scenario.id,service:i.service,severity:i.severity,synthetic:true,seeded:false,cause:i.root?.summary,successfulFix:status==='resolved'?i.proposal?.summary:null,attempts:i.sandbox,audit:i.audit,outcome:status,lessons:i.report.lessons};
   db.exec('BEGIN IMMEDIATE');
   try{
@@ -107,11 +140,7 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=
   events.emit('change',i.id);
   const report=i.report.modelSummaryStatus==='pending'?summarize(i):Promise.resolve();
   void report.finally(()=>modelRuns.delete(i.id)).then(()=>{
-   if(nativeMemory&&run&&state.get(i.id)===i&&!i.memoryWrite){
-    i.memoryWrite={status:'pending'};
-    save(i);
-    return writeMemory(i,record);
-   }
+   if(nativePending&&state.get(i.id)===i)return writeMemory(i,record);
   }).catch(()=>{if(state.get(i.id)===i&&i.memoryWrite?.status==='pending'){i.memoryWrite={status:'fallback',reason:'memory_write_interrupted'};i.report.memoryWrite=i.memoryWrite;event(i,'Incident Memory · background operation failed','warning');}});
  }
  function endApprovalWait(i){
@@ -134,7 +163,7 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=
    if(i.nativeApproval)i.nativeApproval.status='expired';
    i.audit.push({action:'timeout',time:new Date().toISOString(),proposalId:i.proposal.id,
     source:i.approvalMode||'local',approvalId:i.nativeApproval?.approvalId});
-   i.nodes[9].status='failed';i.nodes[9].error='Approval expired';
+   Object.assign(i.nodes[9],{status:'timed_out',error:'Approval expired',duration:Date.now()-i.nodes[9].start});
    finalize(i,'timed_out','Approval expired. No change was applied.');
    revoke(i);
   }
@@ -218,7 +247,7 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=
    const result=await model(i,stage,input);
    n.source='TrueForge';n.model=result.model;
    return result.output;
-  },true);
+  },true,{fallback:true});
   const read=(entry,n)=>{
    attempted.push(entry.name);
    try{
@@ -291,8 +320,11 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=
     });
     return recommendation?{...proposal,source:'TrueForge',reason:recommendation.reason,cautions:recommendation.cautions,references:recommendation.references}:proposal;
    });
-   const result=await step(i,8,{proposal:i.proposal.summary,baseline:i.evidence.metrics.baseline},()=>sandbox(i.proposal,i.scenario,i.evidence,i.failure==='sandbox'||(i.failure==='candidate'&&index===0)));
-   i.sandbox.push(result);
+   const result=await step(i,8,{proposal:i.proposal.summary,baseline:i.evidence.metrics.baseline},()=>{
+    const result=sandbox(i.proposal,i.scenario,i.evidence,i.failure==='sandbox'||(i.failure==='candidate'&&index===0));
+    i.sandbox.push(result);
+    return result;
+   },false,{passed:result=>result.passed});
    if(!result.passed){event(i,'Sandbox rejected the candidate','warning');continue;}
    if(i.approvalMode==='native'){
     i.nativeApproval={proposalId:i.proposal.id,binding:operationBinding(i),status:'requesting'};
@@ -315,7 +347,7 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=
    i.status='awaiting_approval';
    i.approvalStartedAt=Date.now();
    i.deadline=i.approvalStartedAt+i.timeout*1000;
-   Object.assign(i.nodes[9],{status:'waiting',start:Date.now(),input:{proposal:i.proposal.summary,deadline:new Date(i.deadline).toISOString(),source:i.approvalMode,approvalId:i.nativeApproval?.approvalId},output:null,duration:null});
+   Object.assign(i.nodes[9],{status:'awaiting_approval',start:Date.now(),input:{proposal:i.proposal.summary,deadline:new Date(i.deadline).toISOString(),source:i.approvalMode,approvalId:i.nativeApproval?.approvalId},output:null,duration:null});
    event(i,'Sandbox passed. Human approval requested.','warning');
    schedule(i);
    return;
@@ -388,12 +420,16 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=
   i.recovery=await step(i,11,{thresholds:{p95:300,error:1}},n=>{
    const first=execute(i,n,'verify_recovery');
    if(first.passed)return first;
-   const rollback=execute(i,n,'rollback_remediation',input);
+   let rollback;
+   try{rollback=execute(i,n,'rollback_remediation',input);}
+   catch{return {...first,first,rollbackAttempted:true,summary:'Recovery verification failed. Snapshot restoration could not be verified. Manual intervention is required.'};}
    const afterRollback=execute(i,n,'verify_recovery');
-   return {...afterRollback,first,rollback,summary:'Verification failed. Synthetic snapshot restored and rechecked.'};
-  });
+   return {...afterRollback,passed:false,first,rollback,rollbackAttempted:true,
+    summary:rollback.intact
+     ?'Recovery verification failed. The synthetic snapshot was restored and verified. Manual intervention is required.'
+     :'Recovery verification failed. Snapshot restoration could not be verified. Manual intervention is required.'};
+  },false,{passed:result=>result.passed});
   if(!i.recovery.passed){finalize(i,'escalated',i.recovery.summary);return;}
-  if(!['trueforge','hybrid'].includes(i.investigation?.mode))await step(i,12,{verification:i.recovery.summary},n=>orchestrate(n.title));
   finalize(i,'resolved','Recovery verified. Incident resolved.');
  }
  function create({scenario='checkout',speed=1,failure='none',timeout=180,approvalMode=native?'native':'local'}={}){
@@ -471,7 +507,7 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=
   clearTimeout(timers.get(i.id));timers.delete(i.id);
   endApprovalWait(i);
   i.audit.push(decision);
-  Object.assign(i.nodes[9],{status:'completed',output:{summary:action,decision},duration:Date.now()-i.nodes[9].start});
+  Object.assign(i.nodes[9],{status:action==='reject'?'rejected':'completed',output:{summary:action,decision},duration:Date.now()-i.nodes[9].start});
   if(decision.source==='native')event(i,`TrueForge ${decision.decisionRecord==='continuation_turn'?'continuation decision':'user.tool_approval'} · ${decision.decisionId}`,'success');
   if(action==='reject')finalize(i,'rejected','Operator rejected the proposal. No change was applied.');
   if(action==='modify'){
@@ -523,21 +559,36 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=
    i.nodes[9].status='failed';i.nodes[9].error='Native approval invalidated by restart';
    finalize(i,'escalated','PulsePilot restarted during native approval. The request was invalidated.');
    revoke(i);
-  }else if(i.status==='awaiting_approval')schedule(i);
-  else if(!finished.includes(i.status)){
+  }else if(i.status==='awaiting_approval'){
+   i.nodes[9].status='awaiting_approval';
+   schedule(i);
+  }else if(!finished.includes(i.status)){
+   let summary='Server restarted during execution. Review the synthetic service state.';
    if(i.applied&&!i.rolledBack&&i.snapshot){
     i.status='remediating';
     const node=i.nodes[11];
-    execute(i,node,'rollback_remediation',{proposalId:i.proposal.id});
+    let rollback;
+    try{rollback=execute(i,node,'rollback_remediation',{proposalId:i.proposal.id});}catch{}
+    summary=rollback?.intact
+     ?'Server restarted during execution. The synthetic snapshot was restored and verified. Manual intervention is required.'
+     :'Server restarted during execution. Snapshot restoration could not be verified. Manual intervention is required.';
+    node.status='failed';
+    i.recovery={passed:false,rollbackAttempted:true,rollback,summary};
    }
-   finalize(i,'escalated','Server restarted during execution. Review the synthetic service state.');
-  }else if(i.report?.modelSummaryStatus==='pending'){
-   i.report.modelSummaryStatus='deterministic_fallback';
-   i.report.modelSummaryFailure='server_restart';
-   if(i.investigation?.mode==='trueforge')i.investigation.mode='hybrid';
+   finalize(i,'escalated',summary);
+  }else if(i.report?.modelSummaryStatus==='pending'||i.memoryWrite?.status==='pending'){
+   if(i.report.modelSummaryStatus==='pending'){
+    i.report.modelSummaryStatus='deterministic_fallback';
+    i.report.modelSummaryFailure='server_restart';
+    if(i.investigation?.mode==='trueforge')i.investigation.mode='hybrid';
+   }
+   if(i.memoryWrite?.status==='pending'){
+    i.memoryWrite={status:'fallback',reason:'memory_write_interrupted'};
+    i.report.memoryWrite=i.memoryWrite;
+   }
    i.report.executionMode=executionMode(i.investigation);
    save(i);
-  }
+  }else reconcileTerminalStages(i);
  }
  return {create,decide,receiveApprovalReceipt,snapshot,reset,events,get:id=>state.get(id),close(){for(const run of modelRuns.values())run.abort();modelRuns.clear();for(const timer of timers.values())clearTimeout(timer);timers.clear();state.clear();db.close();}};
 }

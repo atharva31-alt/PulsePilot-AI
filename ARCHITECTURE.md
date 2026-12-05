@@ -48,3 +48,19 @@ Charts show deterministic sample history and persisted alert/deployment/recovery
 ## Boundaries
 
 Execution uses JavaScript functions with fixed synthetic inputs and controlled fault injection. The sandbox works over copied configuration and metrics in the same process. It requires no shell, container, or real infrastructure credentials. Logs are rendered as text. The optional Ollama briefing receives bounded structured facts and supplies display text without access to tool invocation or approval.
+
+### Phase 6.3 workflow and terminal-state changes
+
+- Graph geometry is tied to the selected incident. Live stage data updates the
+  node cards separately. Automatic fitting waits for measured nodes on a visible
+  canvas and runs once per incident view. The graph controls provide manual fit.
+- Terminal snapshots reconcile outcome statuses and include them in JSON and PDF
+  reports. Reading historical SQLite records uses the same reconciliation without
+  a schema migration. Report and memory status tracks asynchronous work while
+  the base report and SQLite record remain available.
+- Sandbox failure and failed recovery are recorded as failed outcomes. Rollback
+  compares restored synthetic configuration and metrics against the snapshot.
+  Verified restoration and verified service recovery remain distinct outcomes.
+- The simulation dialog exposes existing failure injection and approval-window
+  options. Live Monitoring explains observed uptime and HTTP expectation
+  mismatches independently of synthetic workflow status.

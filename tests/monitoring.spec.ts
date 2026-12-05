@@ -74,3 +74,16 @@ test('shows DNS failure as a local check result with safe diagnostics',async({pa
  await page.getByText('DNS resolution failed',{exact:true}).click()
  await expect(page.getByText(/DNS system · DNS 50 ms · DNS error ENOTFOUND/).filter({visible:true})).toHaveCount(2)
 })
+
+test('labels a recorded HTTP expectation mismatch independently of reachability',async({page})=>{
+ const last={id:'check-http',outcome:'unexpected_status',httpStatus:403,responseMs:85,checkedAt:'2026-12-05T13:00:00Z',
+  diagnostics:{phase:'http',dnsDurationMs:15,httpDurationMs:70}}
+ const service={id:'storefront',name:'Storefront',url:'https://example.com/',interval:60,timeoutMs:5000,
+  statusMin:200,statusMax:399,threshold:3,latencyMs:0,checks:4,failures:3,successes:1,history:[last],last}
+ await page.route('**/api/monitoring',route=>route.fulfill({json:{services:[service],incidents:[]}}))
+ await page.goto('/#connected-services?id=storefront')
+ await expect(page.getByText('Degraded',{exact:true})).toBeVisible()
+ await expect(page.getByText('HTTP status mismatch',{exact:true})).toBeVisible()
+ await expect(page.getByText('Observed uptime · 1 passed out of 4 recorded checks.')).toBeVisible()
+ await expect(page.getByText('The endpoint responded with an HTTP status outside the configured range.').filter({visible:true})).toBeVisible()
+})

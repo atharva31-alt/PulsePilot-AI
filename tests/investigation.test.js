@@ -132,8 +132,11 @@ for(const [name,handler,code] of [
 ]){
  test(`safe deterministic fallback after ${name}`,async t=>{
   const {engine}=setup(t,handler);
+  const stages=[];
+  engine.events.on('change',id=>stages.push(engine.get(id)?.nodes[6].status));
   const incident=engine.create();
   await until(engine,()=>incident.status==='awaiting_approval');
+  assert.ok(!stages.includes('failed'),'a recoverable model error must not publish a failed diagnosis stage');
   assert.equal(incident.investigation.mode,incident.investigation.decisions.length?'hybrid':'fallback');
   assert.equal(incident.investigation.fallbackReason,code);
   assert.equal(incident.applied,undefined);
@@ -326,6 +329,9 @@ test(`memory retrieval with ${name} retains SQLite history and cannot approve re
  await until(engine,()=>first.status==='awaiting_approval');
  engine.decide(first.id,{action:'approve',proposalId:first.proposal.id});
  await until(engine,()=>first.memoryWrite?.status==='verified');
+ assert.equal(first.report.memoryWrite.status,'verified');
+ assert.equal(first.nodes[12].status,'completed');
+ assert.match(first.nodes[12].output.summary,/Native memory write verified/);
  const second=engine.create({scenario:'checkout'});
  await until(engine,()=>second.status==='awaiting_approval');
  assert.deepEqual(operations,['memory_add','memory_search']);

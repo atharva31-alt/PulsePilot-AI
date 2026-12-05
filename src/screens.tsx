@@ -67,6 +67,8 @@ export function Sandbox({incident}:{incident?:Incident}){
  const running=incident.nodes[8].status==='running'
  return <Panel title="Isolated synthetic environment" action={<FlaskConical size={18} className="muted"/>}>
   {running&&<div className="annotation"><FlaskConical size={16}/>Running sandbox checks…</div>}
+  {incident.status==='escalated'&&incident.sandbox.length>0&&incident.sandbox.every(run=>!run.passed)&&
+   <div className="annotation"><strong>Remediation blocked</strong><span>Every candidate failed sandbox validation. Approval was never requested.</span></div>}
   {!incident.sandbox.length&&!running&&<Empty title="No completed sandbox tests"/>}
   <div className="panel-body">{incident.sandbox.map(run=><section className="test-run" key={run.proposal.id}>
    <div className="record"><div><small className="muted">Candidate {run.proposal.candidate+1}</small><h3>{run.proposal.summary}</h3></div><Badge value={run.passed?'Passed':'failed'}/></div>
@@ -120,7 +122,7 @@ export function Detail({incident,baseline,notify,go}:{incident:Incident,baseline
   {tab==='Logs'&&<Logs logs={reference?incident.evidence.logs.filter(l=>l.id===reference):incident.evidence.logs} notify={notify}/>}
   {tab==='Metrics'&&<MetricExplorer baseline={baseline} incident={incident}/>}
   {tab==='Root Cause'&&<Hypotheses incident={incident} evidence={evidence}/>}
-  {tab==='Remediation'&&<><Sandbox incident={incident}/><Audit incident={incident}/><div className="actions">{incident.status==='awaiting_approval'&&<button className="button primary" onClick={()=>go('Approval Center')}>Review approval</button>}{incident.report&&<button className="button secondary" onClick={()=>go('Reports?id='+incident.id)}>View incident report</button>}</div></>}
+  {tab==='Remediation'&&<>{incident.report&&<Panel title="Remediation outcome"><div className="panel-body"><p>{incident.report.summary}</p><RemediationOutcome incident={incident}/></div></Panel>}<Sandbox incident={incident}/><Audit incident={incident}/><div className="actions">{incident.status==='awaiting_approval'&&<button className="button primary" onClick={()=>go('Approval Center')}>Review approval</button>}{incident.report&&<button className="button secondary" onClick={()=>go('Reports?id='+incident.id)}>View incident report</button>}</div></>}
   {tab==='Activity'&&<Panel title="Incident timeline"><Timeline events={incident.timeline}/></Panel>}
  </>
 }
@@ -154,6 +156,16 @@ export function MemoryScreen({state,initial}:{state:Snapshot,initial:string}){
   <div className="panel-body">{!records.length&&<Empty title="No matching historical incidents"/>}{records.map(m=><details className="memory-record" key={m.id}><summary><span><strong>{m.title}</strong><small>{m.id} · {m.service} · {m.seeded?'Seeded synthetic incident':'Simulation run'}{m.createdAt&&' · '+date(m.createdAt)}</small></span><Badge value={m.outcome}/></summary><p>{m.cause||'Cause was not determined'}</p><p>{m.successfulFix||'No successful fix recorded'}</p><p>{m.lessons}</p>{m.nativeMemory&&<p>TrueForge write · {format(m.nativeMemory.status)}{m.nativeMemory.reason&&' · '+format(m.nativeMemory.reason)} {m.nativeMemory.timestamp&&date(m.nativeMemory.timestamp)} <code>{m.nativeMemory.key}</code></p>}<details><summary>Stored evidence and decisions</summary><pre>{JSON.stringify(m,null,2)}</pre></details></details>)}</div>
  </Panel>{recent&&<MemoryEvidence incident={recent}/>}</>
 }
+function RemediationOutcome({incident}:{incident:Incident}){
+ const {report,recovery}=incident
+ if(!report)return null
+ return <>
+  <p>{report.executed?'Remediation was applied in the synthetic environment.':'No remediation was applied.'}</p>
+  {recovery?.first&&<p>Verification after applying the change · P95 {recovery.first.metrics.p95} ms · Error rate {recovery.first.metrics.error}%</p>}
+  {recovery?.summary&&<p>{recovery.summary}</p>}
+  <p>P95 {report.before.p95} → {report.after.p95} ms · Error rate {report.before.error}% → {report.after.error}%</p>
+ </>
+}
 export function Reports({incident}:{incident?:Incident}){
  if(!incident?.report)return <Panel title="Incident reports"><Empty title="No report available">Reports are generated when an incident reaches its final state.</Empty></Panel>
  const {report}=incident
@@ -165,8 +177,7 @@ export function Reports({incident}:{incident?:Incident}){
   {report.modelSummaryStatus==='pending'&&<p role="status">Generating TrueForge report summary…</p>}
   {report.modelSummaryStatus==='deterministic_fallback'&&<p>Report summary · deterministic fallback</p>}
   {incident.root&&<><h3>Probable root cause</h3><p>{incident.root.summary} ({incident.root.confidence!=null?incident.root.confidence+'% confidence':format(incident.root.certainty||'unassessed')})</p></>}
-  <h3>Recovery and remediation</h3><p>{incident.proposal?.summary||'No proposal recorded'}. {report.executed?'Applied in simulation.':'No action applied.'} {report.rolledBack?'The synthetic snapshot was restored.':''}</p>
-  <p>P95 {report.before.p95} → {report.after.p95} ms · Error rate {report.before.error}% → {report.after.error}%</p><p>{incident.recovery?.summary}</p>
+  <h3>Recovery and remediation</h3><p>{incident.proposal?.summary||'No proposal recorded'}</p><RemediationOutcome incident={incident}/>
   {incident.root?.modelNote&&<div className="annotation"><strong>Optional Ollama briefing</strong><span>{incident.root.modelNote}</span></div>}
   <h3>Lessons and next steps</h3><p>{report.remainingRisks} {report.lessons}</p><ul>{report.nextSteps.map(step=><li key={step}>{step}</li>)}</ul>
   <details><summary>Evidence records</summary><pre>{JSON.stringify(incident.evidence,null,2)}</pre></details></div>

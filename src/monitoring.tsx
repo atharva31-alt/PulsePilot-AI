@@ -16,7 +16,7 @@ const planned=[
  ['GitHub',GitFork,'Repository and deployment information'],['Vercel',Triangle,'Hosting and deployment logs'],
  ['AWS',Cloud,'Cloud infrastructure'],['Prometheus',Activity,'Application metrics'],['Docker',Box,'Container health and logs']
 ] as const
-const resultLabel=(outcome:string)=>outcome==='dns_failure'?'DNS resolution failed':outcome==='blocked_destination'?'Security-blocked destination':outcome==='tls_failure'?'TLS connection failed':format(outcome)
+const resultLabel=(outcome:string)=>outcome==='dns_failure'?'DNS resolution failed':outcome==='blocked_destination'?'Security-blocked destination':outcome==='unexpected_status'?'HTTP status mismatch':outcome==='tls_failure'?'TLS connection failed':format(outcome)
 const checkExplanations:Record<string,string>={
  dns_failure:'The monitoring machine could not resolve this hostname. Other networks may still be able to reach it.',
  blocked_destination:'The monitor blocked a destination that does not meet public network safety requirements.',
@@ -38,7 +38,7 @@ function CheckDiagnostics({check}:{check:Check}){
  </div>
 }
 const displayStatus=(s:Service)=>s.paused?'Paused':s.checks===0?'Pending first check':
- s.last?.outcome==='healthy'?'Healthy':s.failures>=s.threshold&&!['dns_failure','blocked_destination'].includes(s.last?.outcome||'')?'Unavailable to monitor':'Degraded'
+ s.last?.outcome==='healthy'?'Healthy':s.failures>=s.threshold&&!['dns_failure','blocked_destination','unexpected_status'].includes(s.last?.outcome||'')?'Unavailable to monitor':'Degraded'
 const percentage=(ok:number,total:number)=>total?(100*ok/total).toFixed(1)+'%':'—'
 const time=(value?:string)=>value?date(value):'—'
 const numberFields=[
@@ -145,6 +145,7 @@ export function Monitoring({page,token,go,id}:{page:string,token:string,go:(path
  {error&&<p role="alert">{error}</p>}{notice&&<div role="status" className="annotation">{notice}</div>}
  {page==='Live Overview'&&<>
   <div className="stat-grid">{metrics.map(([label,value])=><article key={label} className="stat panel"><div className="stat-top">{label}</div><strong>{value}</strong></article>)}</div>
+  <p className="muted">Observed uptime is the share of recorded checks that passed their configured expectations.</p>
   <Panel title="Recent monitoring activity" action={<button className="button secondary small" onClick={()=>go('Connected Services')}>Manage services</button>}>
    <CheckHistory checks={services.flatMap(s=>s.history).sort((a,b)=>b.checkedAt.localeCompare(a.checkedAt)).slice(0,8)}/>
   </Panel><Incidents incidents={incidents.slice(0,5)}/>
@@ -156,6 +157,7 @@ export function Monitoring({page,token,go,id}:{page:string,token:string,go:(path
    <div className="facts">{[['Status',displayStatus(selected)],['Observed uptime',percentage(selected.successes,selected.checks)],
     ['Consecutive failures',selected.failures],['Last success',time(selected.lastSuccess)],['Last failure',time(selected.lastFailure)],
     ['Latest check',time(selected.last?.checkedAt)]].map(([name,value])=><div key={name}><small>{name}</small><strong>{value}</strong></div>)}</div>
+   <p className="muted">Observed uptime · {selected.successes} passed out of {selected.checks} recorded checks.</p>
    {selected.last&&<CheckDiagnostics check={selected.last}/>}
    <div className="actions">
     <button className="button primary" disabled={busy||selected.checking} onClick={()=>void act(selected,'check')}>Run health check</button>

@@ -147,6 +147,7 @@ ${child.finding?.summary||child.failure||''} ${child.finding?.references.join(',
  ].filter(Boolean).join('\n'));
  section('Remediation and approval',`${report.proposal?.summary||'No remediation proposed'}\nExecuted: ${!!report.executed} • Rolled back: ${!!report.rolledBack}\n${report.audit.map(a=>`${a.time} ${a.action} [${a.source||'local'}] ${a.approvalId||''} ${a.decisionId||''} ${a.decidedAt||''} ${a.note||''}`).join('\n')}`);
  section('Sandbox',report.sandbox.flatMap(run=>[run.proposal.summary,...run.tests.map(t=>`${t.passed?'PASS':'FAIL'}  ${t.name}`)]).join('\n')||'No tests run');
+ if(report.stages) section('Workflow stages',report.stages.map(stage=>stage.title+' · '+stage.status.replaceAll('_',' ')).join('\n'));
  section('Recovery',`P95: ${report.before.p95} ms to ${report.after.p95} ms\nError rate: ${report.before.error}% to ${report.after.error}%\n${report.recovery?.summary||'Recovery verification unavailable'}`);
  section('Timeline',report.timeline.map(t=>`${t.time}  ${t.message}`).join('\n'));
  section('Remaining risks and lessons',`${report.remainingRisks}\n${report.lessons}\n${report.nextSteps.join('\n')}`);

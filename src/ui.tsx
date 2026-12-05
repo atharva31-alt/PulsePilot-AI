@@ -4,7 +4,7 @@ import {Area,AreaChart,CartesianGrid,ReferenceLine,ResponsiveContainer,Tooltip,X
 import {clock,format,metricName,metricValue,type Incident,type Metrics,type Timing} from './model'
 
 export function Badge({value}:{value:string}){
- const tones:Record<string,string>={Operational:'green',resolved:'green',completed:'green',success:'green',Passed:'green',CRITICAL:'red',Critical:'red',escalated:'red',failed:'red',ERROR:'red',HIGH:'amber',Degraded:'amber',WARN:'amber',awaiting_approval:'amber',waiting:'amber',rejected:'amber',timed_out:'amber',running:'lime',investigating:'lime',remediating:'lime'}
+ const tones:Record<string,string>={Operational:'green',resolved:'green',completed:'green',success:'green',Passed:'green',CRITICAL:'red',Critical:'red',escalated:'red',failed:'red',ERROR:'red',HIGH:'amber',Degraded:'amber',WARN:'amber',awaiting_approval:'amber',waiting:'amber',rejected:'amber',rolled_back:'amber',timed_out:'amber',running:'lime',investigating:'lime',remediating:'lime'}
  return <span className={'badge '+(tones[value]||'neutral')}><i/>{format(value)}</span>
 }
 export function Panel({title,action,children,className=''}:{title:string,action?:ReactNode,children:ReactNode,className?:string}){
