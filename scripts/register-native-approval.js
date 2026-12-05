@@ -8,9 +8,10 @@ const {values:{rotate}}=parseArgs({options:{rotate:{type:'boolean'}}});
 const settings=nativeApprovalSettings();
 if(!settings)throw Error('Enable TRUEFORGE_NATIVE_APPROVAL before registering the connector');
 const origin=new URL(process.env.TRUEFORGE_APPROVAL_MCP_ORIGIN||'http://127.0.0.1:'+(process.env.PORT||5173));
-if(!['127.0.0.1','localhost','[::1]'].includes(origin.hostname)||origin.username||origin.password||origin.pathname!=='/'||
+const cloudOrigin=process.env.PULSE_CLOUD==='true'&&origin.origin==='http://pulsepilot:5174';
+if((!cloudOrigin&&!['127.0.0.1','localhost','[::1]'].includes(origin.hostname))||origin.username||origin.password||origin.pathname!=='/'||
    origin.search||origin.hash||!['http:','https:'].includes(origin.protocol))
- throw Error('The Phase 3 MCP bridge origin must be loopback');
+ throw Error('The Phase 3 MCP bridge origin must be loopback or the private Compose bridge');
 const transport=createTrueForgeAdapter().approvalTransport;
 try{
  const url=new URL(approvalPath,origin).href;

@@ -59,3 +59,8 @@ Connected Services supports settings edits, pause/resume, a manual check with a 
 Use this prototype on a trusted local machine. Only public HTTP(S) destinations on standard ports are allowed. The monitor validates DNS answers and redirects, pins each connection to a validated address, rejects HTTPS downgrades, discards response bodies, and limits request time and concurrency. Network routing and firewall policy remain important defense in depth. Monitor only sites you are authorized to check. A read-only health endpoint is preferred.
 
 The monitor uses the operating system’s resolver first, so it can use the same DNS path as normal desktop applications. A transient system resolver error allows one brief fallback using the machine’s configured DNS servers. Every returned address is checked before a connection is pinned. Health history exposes the resolver path, sanitized error codes, and separate DNS and HTTP timings. A DNS failure describes the monitor’s network view. It cannot establish a global outage.
+
+## Portable cloud deployment
+
+See [DEPLOYMENT.md](DEPLOYMENT.md) for the Docker Compose stack, HTTPS demo access,
+private TrueForge and MCP configuration, and Windows-to-Linux deployment steps.

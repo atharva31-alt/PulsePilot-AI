@@ -1,0 +1,162 @@
+name: pulsepilot
+
+x-trueforge: &trueforge
+  image: pulsepilot-trueforge:0.188.0
+  restart: unless-stopped
+  init: true
+  stop_grace_period: 35s
+  environment: &trueforge-env
+    NODE_ENV: production
+    STANDALONE: "false"
+    POSTGRES_HOST: postgres
+    POSTGRES_PORT: "5432"
+    POSTGRES_DB: trueforge
+    POSTGRES_USER: trueforge
+    POSTGRES_PASSWORD: ${TRUEFORGE_POSTGRES_PASSWORD:?Set TRUEFORGE_POSTGRES_PASSWORD}
+    REDIS_URL: redis://redis:6379
+    NETWORK_POLICY_ENABLED: "true"
+    OUTBOUND_URL_ALLOWED_HOSTS: '["pulsepilot"]'
+
+services:
+  proxy:
+    image: caddy:2.10-alpine
+    restart: unless-stopped
+    environment:
+      DEMO_DOMAIN: ${DEMO_DOMAIN:?Set DEMO_DOMAIN}
+      DEMO_USER: ${DEMO_USER:?Set DEMO_USER}
+      DEMO_PASSWORD_HASH: ${DEMO_PASSWORD_HASH:?Set DEMO_PASSWORD_HASH}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks: [edge]
+    depends_on:
+      pulsepilot:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2016/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  pulsepilot:
+    build: .
+    restart: unless-stopped
+    init: true
+    environment:
+      PULSE_CLOUD: "true"
+      TRUEFORGE_ENABLED: ${TRUEFORGE_ENABLED:-true}
+      TRUEFORGE_BASE_URL: http://trueforge:8790
+      TRUEFORGE_INVESTIGATION: ${TRUEFORGE_INVESTIGATION:-true}
+      TRUEFORGE_NATIVE_SUBAGENTS: ${TRUEFORGE_NATIVE_SUBAGENTS:-true}
+      TRUEFORGE_NATIVE_APPROVAL: ${TRUEFORGE_NATIVE_APPROVAL:-true}
+      TRUEFORGE_APPROVAL_MCP_TOKEN: ${TRUEFORGE_APPROVAL_MCP_TOKEN:-}
+      TRUEFORGE_MODEL: ${TRUEFORGE_MODEL:-}
+      TRUEFORGE_FALLBACK_MODELS: ${TRUEFORGE_FALLBACK_MODELS:-}
+      TRUEFORGE_MODEL_RPM_LIMITS: ${TRUEFORGE_MODEL_RPM_LIMITS:-}
+      TRUEFORGE_MEMORY_AGENT_ID: ${TRUEFORGE_MEMORY_AGENT_ID:-}
+      TRUEFORGE_TIMEOUT_MS: ${TRUEFORGE_TIMEOUT_MS:-30000}
+      TRUEFORGE_REASONING_TIMEOUT_MS: ${TRUEFORGE_REASONING_TIMEOUT_MS:-30000}
+      TRUEFORGE_REASONING_FORMAT: ${TRUEFORGE_REASONING_FORMAT:-json_object}
+      TRUEFORGE_MODEL_PLANNING: ${TRUEFORGE_MODEL_PLANNING:-false}
+      TRUEFORGE_PLAN_TIMEOUT_MS: ${TRUEFORGE_PLAN_TIMEOUT_MS:-}
+      TRUEFORGE_ASSESS_TIMEOUT_MS: ${TRUEFORGE_ASSESS_TIMEOUT_MS:-}
+      TRUEFORGE_CONCLUDE_TIMEOUT_MS: ${TRUEFORGE_CONCLUDE_TIMEOUT_MS:-}
+      TRUEFORGE_REPORT_TIMEOUT_MS: ${TRUEFORGE_REPORT_TIMEOUT_MS:-}
+      TRUEFORGE_GEMINI_THINKING_LEVEL: ${TRUEFORGE_GEMINI_THINKING_LEVEL:-}
+      TRUEFORGE_GEMINI_THINKING_BUDGET: ${TRUEFORGE_GEMINI_THINKING_BUDGET:-}
+      TRUEFORGE_REASONING_ITERATIONS: ${TRUEFORGE_REASONING_ITERATIONS:-3}
+      TRUEFORGE_DELEGATED_ASSESSMENT_ITERATIONS: ${TRUEFORGE_DELEGATED_ASSESSMENT_ITERATIONS:-5}
+      TRUEFORGE_MEMORY_SEARCH_TIMEOUT_MS: ${TRUEFORGE_MEMORY_SEARCH_TIMEOUT_MS:-20000}
+      TRUEFORGE_MEMORY_WRITE_TIMEOUT_MS: ${TRUEFORGE_MEMORY_WRITE_TIMEOUT_MS:-20000}
+      TRUEFORGE_APPROVAL_MCP_NAME: ${TRUEFORGE_APPROVAL_MCP_NAME:-pulsepilot-approval}
+      TRUEFORGE_APPROVAL_TIMEOUT_MS: ${TRUEFORGE_APPROVAL_TIMEOUT_MS:-30000}
+      PULSE_CONTEXT_TOKENS: ${PULSE_CONTEXT_TOKENS:-3200}
+    volumes:
+      - pulsepilot_data:/app/data
+    networks: [edge, runtime]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:5173/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  trueforge:
+    <<: *trueforge
+    build:
+      context: ${TRUEFORGE_SOURCE:-./.trueforge-src}
+    environment:
+      <<: *trueforge-env
+      HOST: 0.0.0.0
+      PORT: "8790"
+      PUBLIC_BASE_URL: http://localhost:8790
+    ports:
+      - "127.0.0.1:8790:8790"
+    networks: [runtime, storage]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8790/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  controller:
+    <<: *trueforge
+    command: ["node", "dist/controller-main.js"]
+    environment:
+      <<: *trueforge-env
+      SERVER_URL: http://trueforge:8790
+    networks: [runtime, storage]
+    depends_on:
+      trueforge:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: trueforge
+      POSTGRES_USER: trueforge
+      POSTGRES_PASSWORD: ${TRUEFORGE_POSTGRES_PASSWORD:?Set TRUEFORGE_POSTGRES_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks: [storage]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "trueforge", "-d", "trueforge"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    networks: [storage]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+networks:
+  edge:
+  runtime:
+  storage:
+    internal: true
+
+volumes:
+  pulsepilot_data:
+  postgres_data:
+  caddy_data:
+  caddy_config:

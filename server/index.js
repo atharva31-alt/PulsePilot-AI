@@ -22,7 +22,9 @@ const database=process.env.PULSE_DB||'data/pulsepilot.sqlite';
 mkdirSync('data',{recursive:true});
 const trueforge=createTrueForgeAdapter();
 const nativeSettings=nativeApprovalSettings();
-if(nativeSettings&&!['127.0.0.1','localhost','::1'].includes(host))throw Error('Phase 3 requires a loopback PulsePilot host');
+const cloud=process.env.PULSE_CLOUD==='true';
+if(nativeSettings&&!cloud&&!['127.0.0.1','localhost','::1'].includes(host))throw Error('Phase 3 requires a loopback PulsePilot host');
+if(process.env.NODE_ENV==='production'&&!existsSync('dist/index.html'))throw Error('Build the frontend before starting production');
 const native=nativeSettings?createNativeApproval(trueforge.approvalTransport,nativeSettings):null;
 const reasoning=process.env.TRUEFORGE_INVESTIGATION==='true'?createInvestigation(trueforge,{maxTokens:z.coerce.number().int().min(600).max(4500).parse(process.env.PULSE_CONTEXT_TOKENS??3200)}):null;
 const timeoutSetting=z.coerce.number().int().min(500).max(60000);
@@ -39,7 +41,27 @@ const app=express();
 const token=randomUUID();
 app.disable('x-powered-by');
 app.use(express.json({limit:'16kb'}));
-if(nativeSettings)mountApprovalBridge(app,nativeSettings,engine.receiveApprovalReceipt);
+const bridge=cloud&&nativeSettings?express():null;
+if(bridge){
+ bridge.disable('x-powered-by');
+ bridge.use(express.json({limit:'16kb'}));
+}
+if(nativeSettings)mountApprovalBridge(bridge||app,nativeSettings,engine.receiveApprovalReceipt);
+const approvalListener=bridge?.listen(5174,host);
+app.get('/healthz',(_req,res)=>res.sendStatus(200));
+
+let windowEnds=0;
+let workRequests=0;
+let streams=0;
+if(cloud)app.use('/api',(req,res,next)=>{
+ const expensive=req.method==='POST'||req.path==='/trueforge/status';
+ if(!expensive)return next();
+ const now=Date.now();
+ if(now>=windowEnds){windowEnds=now+60_000;workRequests=0;}
+ if(workRequests>=30)return res.set('Retry-After',String(Math.ceil((windowEnds-now)/1000))).status(429).json({error:'Demo request limit reached'});
+ workRequests++;
+ next();
+});
 app.use('/api',(req,res,next)=>{
  res.set('Cache-Control','no-store');
  if(req.method==='POST'&&(req.get('X-Pulse-Token')!==token||!req.is('application/json')))return res.status(403).json({error:'Invalid simulation session'});
@@ -56,11 +78,13 @@ app.post('/api/trueforge/test',async(req,res)=>{
 });
 app.get('/api/state',(_req,res)=>res.json({...engine.snapshot(),token}));
 app.get('/api/events',(req,res)=>{
+ if(cloud&&streams>=16)return res.set('Retry-After','15').sendStatus(429);
+ streams++;
  res.set({'Content-Type':'text/event-stream','Connection':'keep-alive','X-Accel-Buffering':'no'});res.flushHeaders();
  const send=()=>res.write('data: '+JSON.stringify(engine.snapshot())+'\n\n');
  const keep=setInterval(()=>res.write(': heartbeat\n\n'),15000);
  engine.events.on('change',send);send();
- req.on('close',()=>{clearInterval(keep);engine.events.off('change',send);});
+ res.on('close',()=>{streams--;clearInterval(keep);engine.events.off('change',send);});
 });
 const launch=z.object({scenario:z.enum(scenarios.map(s=>s.id)),speed:z.number().min(.05).max(30),failure:z.enum(['none','tool','sandbox','candidate','remediation']),timeout:z.number().int().min(1).max(3600),approvalMode:z.enum(['native','local']).optional()}).strict();
 const decision=z.object({action:z.enum(['approve','reject','modify']),proposalId:z.uuid(),approvalId:z.string().min(1).max(128).optional(),note:z.string().max(500).optional()}).strict();
@@ -153,8 +177,9 @@ ${child.finding?.summary||child.failure||''} ${child.finding?.references.join(',
  section('Remaining risks and lessons',`${report.remainingRisks}\n${report.lessons}\n${report.nextSteps.join('\n')}`);
  doc.end();
 });
+if(cloud)app.use('/mcp',(_req,res)=>res.sendStatus(404));
 app.use('/api',(_req,res)=>res.status(404).json({error:'API route not found'}));
-if(existsSync('dist/index.html')&&process.env.PULSE_VITE!=='1'){
+if(process.env.NODE_ENV==='production'||existsSync('dist/index.html')&&process.env.PULSE_VITE!=='1'){
  app.use(express.static('dist'));
  app.get(/.*/,(_req,res)=>res.sendFile('index.html',{root:'dist'}));
 }else{
@@ -167,7 +192,9 @@ const listener=app.listen(port,host,()=>console.log(`PulsePilot AI running at ht
 
 for(const signal of ['SIGINT','SIGTERM'])process.once(signal,async()=>{
  listener.close();
+ approvalListener?.close();
  await monitoring.close();
  engine.close();
  listener.closeAllConnections();
+ approvalListener?.closeAllConnections();
 });

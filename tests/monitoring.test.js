@@ -16,7 +16,7 @@ const ok={status:204};
 const lookup=async()=>['93.184.216.34'];
 
 test('URL validation rejects private IPv4, IPv6, encoded hosts, credentials and unsupported protocols',()=>{
- for(const address of ['127.0.0.1','10.0.0.1','100.100.100.200','169.254.169.254','192.0.2.1','::1','::ffff:8.8.8.8','fc00::1','fe80::1','2001:db8::1','2002::1'])assert.equal(publicAddress(address),false,address);
+ for(const address of ['127.0.0.1','10.0.0.1','100.100.100.200','169.254.169.254','168.63.129.16','192.0.2.1','::1','::ffff:8.8.8.8','fc00::1','fe80::1','2001:db8::1','2002::1'])assert.equal(publicAddress(address),false,address);
  for(const url of ['https://0x7f000001','http://2130706433','https://[::1]','https://user:pass@example.com','file:///tmp/test','http://localhost','https://example.com:8080'])assert.throws(()=>monitorUrl(url));
  for(const address of ['8.8.8.8','2606:4700:4700::1111'])assert.equal(publicAddress(address),true);
 });

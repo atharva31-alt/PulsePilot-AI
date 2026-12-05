@@ -1,0 +1,31 @@
+{
+	servers {
+		timeouts {
+			read_header 10s
+			idle 2m
+		}
+	}
+}
+
+{$DEMO_DOMAIN} {
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy no-referrer
+	}
+	route {
+		respond /mcp* 404
+		basic_auth {
+			{$DEMO_USER} {$DEMO_PASSWORD_HASH}
+		}
+		reverse_proxy pulsepilot:5173 {
+			header_up -Authorization
+			flush_interval -1
+		}
+	}
+}
+
+http://127.0.0.1:2016 {
+	reverse_proxy /healthz pulsepilot:5173
+}
