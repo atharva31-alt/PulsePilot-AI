@@ -1,3 +1,4 @@
+import {memoryNote} from './native-memory.js';
 import {DatabaseSync} from 'node:sqlite';
 import {EventEmitter} from 'node:events';
 import {randomUUID} from 'node:crypto';
@@ -19,7 +20,7 @@ export const stages=[
 const finished=['resolved','rejected','timed_out','escalated'];
 const seeds=scenarios.map((s,index)=>({id:`HIST-00${index+1}`,title:s.title,scenario:s.id,service:s.service,severity:s.severity,synthetic:true,seeded:true,cause:s.cause,successfulFix:s.fix,attempts:[],audit:[],outcome:'resolved',lessons:`Validate ${s.key} before deployment.`}));
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=null,budgetOptions,native=null){
+export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=null,budgetOptions,native=null,nativeMemory=null){
  const db=new DatabaseSync(path);
  db.exec('PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS incidents(id TEXT PRIMARY KEY, data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS memory(id TEXT PRIMARY KEY, data TEXT NOT NULL);');
  const state=new Map(db.prepare('SELECT data FROM incidents ORDER BY rowid').all().map(row=>{const i=JSON.parse(row.data);return [i.id,i];}));
@@ -55,6 +56,34 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=
   }catch(error){n.status='failed';n.error=error.message;throw error;}
   finally{n.duration=Date.now()-n.start;save(i);}
  }
+ async function writeMemory(i,record){
+  const {key,text}=memoryNote(i);
+  const result=await nativeMemory('memory_add',{content:text},12000);
+  if(state.get(i.id)!==i)return;
+  record.nativeMemory={...result,key,finding:JSON.parse(text.slice(key.length+1))};
+  db.prepare('UPDATE memory SET data=? WHERE id=?').run(JSON.stringify(record),i.id);
+  i.memoryWrite=record.nativeMemory;
+  i.report.memoryWrite=i.memoryWrite;
+  event(i,result.status==='verified'?'TrueForge Memory · write accepted; indexing is asynchronous':'Incident Memory · Local SQLite write retained');
+ }
+ async function readMemory(i){
+  const history=memory().filter(m=>m.scenario===i.scenario.id&&m.service===i.service&&!m.seeded).slice(0,4);
+  const local=history.map(m=>({incidentId:m.id,service:m.service,priorOutcome:m.outcome,createdAt:m.createdAt}));
+  const candidates=history.filter(m=>m.nativeMemory?.status==='verified'&&m.nativeMemory.key);
+  if(!candidates.length){
+   i.memoryRead={status:'fallback',source:'Local SQLite',reason:'no_matching_native_writes',related:local};
+   return local;
+  }
+  const query='Find memory about '+i.service+' '+i.scenario.id+' containing these incident keys: '+candidates.map(m=>m.nativeMemory.key).join(' ');
+  const {keys,...receipt}=await nativeMemory('memory_search',{query,limit:8},6000);
+  if(state.get(i.id)!==i)return [];
+  const related=candidates.filter(m=>keys?.includes(m.nativeMemory.key)&&m.nativeMemory.sessionId!==receipt.sessionId)
+   .map(m=>({incidentId:m.id,service:m.service,priorOutcome:m.outcome,key:m.nativeMemory.key,createdAt:m.createdAt,finding:m.nativeMemory.finding}));
+  i.memoryRead={...receipt,source:related.length?'TrueForge':'Local SQLite',related:related.length?related:local,
+   ...(related.length?{}:{status:'fallback',reason:receipt.reason||'no_verified_match'})};
+  event(i,related.length?'TrueForge Memory · related incident matched':'Incident Memory · Local SQLite fallback');
+  return related.length?related:local;
+ }
  function finalize(i,status,summary){
   i.status=status;i.closedAt=new Date().toISOString();
   i.timeline.push({id:randomUUID(),time:i.closedAt,message:summary,level:status==='resolved'?'success':'warning'});
@@ -71,9 +100,14 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=
    db.exec('COMMIT');
   }catch(error){db.exec('ROLLBACK');throw error;}
   events.emit('change',i.id);
-  if(i.report.modelSummaryStatus==='pending'){
-   void summarize(i).finally(()=>modelRuns.delete(i.id));
-  }else modelRuns.delete(i.id);
+  const report=i.report.modelSummaryStatus==='pending'?summarize(i):Promise.resolve();
+  void report.finally(()=>modelRuns.delete(i.id)).then(()=>{
+   if(nativeMemory&&run&&state.get(i.id)===i&&!i.memoryWrite){
+    i.memoryWrite={status:'pending'};
+    save(i);
+    return writeMemory(i,record);
+   }
+  }).catch(()=>{if(state.get(i.id)===i&&i.memoryWrite?.status==='pending'){i.memoryWrite={status:'fallback',reason:'memory_write_interrupted'};i.report.memoryWrite=i.memoryWrite;event(i,'Incident Memory · background operation failed','warning');}});
  }
  function endApprovalWait(i){
   if(i.investigation&&i.approvalStartedAt!=null){
@@ -207,10 +241,12 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=
    const results=entries.map(entry=>read(entry,n));
    return {summary:results.map(item=>item.summary).join(' · '),references:results.flatMap(item=>item.references)};
   },true)));
-  const assessmentContext=context();
+  const historical=nativeMemory&&activeMs(i)<35000?await readMemory(i):[];
+  const assessmentContext={...context(),historical};
   const assessBudget=reasoningBudget('assess',activeMs(i),budgetOptions).timeoutMs;
   const allowFollowUp=Object.keys(assessmentContext.availableTools).length>0&&reasoningBudget('conclude',activeMs(i)+assessBudget,budgetOptions).timeoutMs>=10000;
   const assessment=await modelStep(6,'assess',{...assessmentContext,finalOnly:!allowFollowUp});
+  if(historical.length){i.memoryRead.includedInAssessment=true;save(i);}
   let finding=assessment;
   if(assessment.type==='follow_up'){
    const seen=new Set(observations.flatMap(item=>item.records.map(record=>record.id)));
@@ -465,7 +501,7 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=
    return {name,status:incident&&incident.status!=='resolved'?(incident.severity==='CRITICAL'?'Critical':'Degraded'):'Operational',metrics:incident?.current||baseline,uptime:100*(1-downtime/windowMs)};
   });
   const nativeApprovalStatus=!native?'disabled':incidents.some(i=>i.audit.some(a=>a.source==='native'&&a.action==='approve'&&a.decisionId&&a.receiptAt))?'verified':'unverified';
-  return {incidents,services:health,nativeApprovalStatus,nativeSubagentsStatus:!budgetOptions?.nativeSubagents?'disabled':incidents.some(i=>i.investigation?.delegations?.some(child=>child.status==='completed'))?'verified':'unverified',memory:memory(),modelEnabled:!!narrate,trueForgeInvestigationEnabled:!!reason,latest:latest?.id,scenarios:scenarios.map(({id,title,service,severity})=>({id,title,service,severity})),baseline};
+  return {incidents,services:health,nativeApprovalStatus,nativeMemoryStatus:!nativeMemory?'disabled':incidents.some(i=>i.memoryRead?.source==='TrueForge')?'verified':'unverified',nativeSubagentsStatus:!budgetOptions?.nativeSubagents?'disabled':incidents.some(i=>i.investigation?.delegations?.some(child=>child.status==='completed'))?'verified':'unverified',memory:memory(),modelEnabled:!!narrate,trueForgeInvestigationEnabled:!!reason,latest:latest?.id,scenarios:scenarios.map(({id,title,service,severity})=>({id,title,service,severity})),baseline};
  }
  function reset(){
   for(const timer of timers.values())clearTimeout(timer);

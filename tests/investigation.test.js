@@ -288,3 +288,46 @@ test('report accepts a JSON fence and rejects unobserved references',async()=>{
  await assert.rejects(investigate('report',context,{}),error=>
   error.code==='invalid_model_output'&&error.diagnostics.phase==='output validation');
 });
+
+test('assessment accepts one JSON fence and keeps unknown evidence out of redacted diagnostics',async()=>{
+ const context={finalOnly:true,alert:{service:'checkout-api'},observations:[{tool:'search_logs',records:[{id:'LOG-03'}]}],
+  failures:[],availableTools:{},allowedRemediations:{}};
+ let supporting=['LOG-03'];
+ const investigate=createInvestigation({async reason(){
+  const output={type:'assessment',summary:'Investigate the log pattern.',status:'probable',supporting,contradicting:[],limitations:[],alternative:null,strategy:null};
+  const fence=String.fromCharCode(96).repeat(3);
+  return {state:'completed',content:[fence+'json',JSON.stringify(output),fence].join('\n')};
+ }});
+ assert.deepEqual((await investigate('assess',context,{})).output.supporting,['LOG-03']);
+ supporting=['UNTRUSTED_SECRET_MARKER'];
+ await assert.rejects(investigate('assess',context,{}),error=>
+  error.diagnostics.validationIssue==='unknown_or_conflicting_evidence'&&!JSON.stringify(error).includes(supporting[0]));
+});
+
+test('memory provider failure retains SQLite history and cannot approve remediation',async t=>{
+ const operations=[];
+ const calls=[];
+ const runtime={async reason({input}){
+  const request=JSON.parse(input);
+  calls.push(request);
+  return {state:'completed',content:JSON.stringify(defaultResponse(request)),model,sessionId:'s',turnId:'t'};
+ }};
+ const nativeMemory=async(tool)=>{
+  operations.push(tool);
+  return tool==='memory_add'?{status:'verified',sessionId:'write-session'}:{status:'unavailable',reason:'provider_unavailable'};
+ };
+ const engine=createEngine(':memory:',2,null,createInvestigation(runtime),{},null,nativeMemory);
+ t.after(()=>engine.close());
+ const first=engine.create({scenario:'checkout'});
+ await until(engine,()=>first.status==='awaiting_approval');
+ engine.decide(first.id,{action:'approve',proposalId:first.proposal.id});
+ await until(engine,()=>first.memoryWrite?.status==='verified');
+ const second=engine.create({scenario:'checkout'});
+ await until(engine,()=>second.status==='awaiting_approval');
+ assert.deepEqual(operations,['memory_add','memory_search']);
+ assert.equal(second.memoryRead.source,'Local SQLite');
+ assert.equal(second.memoryRead.reason,'provider_unavailable');
+ assert.equal(calls.filter(call=>call.task==='assess').at(-1).context.historical[0].incidentId,first.id);
+ assert.equal(second.applied,undefined);
+ assert.equal(engine.snapshot().nativeMemoryStatus,'unverified');
+});

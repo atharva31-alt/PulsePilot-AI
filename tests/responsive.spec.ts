@@ -42,3 +42,21 @@ test('all screens fit supported widths and both themes',async({page},info)=>{
  await page.getByRole('button',{name:'Simulate Incident',exact:true}).click()
  await expect(page.getByRole('dialog',{name:'Simulate incident'})).toBeVisible()
 })
+
+test('memory receipt stays readable on a narrow screen',async({page,request},info)=>{
+ test.skip(info.project.name!=='desktop','This check sets a narrow viewport explicitly')
+ const response=await request.get('/api/state')
+ const snapshot=await response.json()
+ const key='PPMEM'+'A'.repeat(24)
+ const [record]=snapshot.memory
+ record.nativeMemory={status:'verified',key,timestamp:'2026-12-05T12:00:00Z'}
+ snapshot.nativeMemoryStatus='verified'
+ await page.route('**/api/state',route=>route.fulfill({json:snapshot}))
+ await page.route('**/api/events',route=>route.abort())
+ await page.setViewportSize({width:320,height:840})
+ await page.goto('/#incident-memory')
+ await page.getByRole('textbox',{name:'Search memory'}).fill(record.id)
+ await page.locator('.memory-record > summary').click()
+ await expect(page.getByText(key,{exact:true})).toBeVisible()
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(320)
+})

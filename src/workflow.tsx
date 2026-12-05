@@ -2,6 +2,7 @@ import {useEffect,useRef,useState} from 'react'
 import {Background,Controls,Handle,MarkerType,Position,ReactFlow,useReactFlow,type NodeProps,type Node} from '@xyflow/react'
 import {Bot,CodeXml,GitBranch} from 'lucide-react'
 import '@xyflow/react/dist/style.css'
+import {MemoryEvidence} from './screens'
 import {Badge,Empty,Panel,Timeline} from './ui'
 import {approvalLabel,format,investigationMode,type AgentNode,type Incident} from './model'
 
@@ -60,7 +61,7 @@ export function Workflow({incident}:{incident?:Incident}){
    <summary>TrueForge timing and cancellation</summary>
    {incident.investigation.modelCalls.map(call=><div className="record" key={call.stage}>
     <div><strong>{format(call.stage)} · {format(call.status)}</strong>
-     <p>{call.phase&&<>{call.phase} · </>}{call.elapsedMs!=null&&<>{(call.elapsedMs/1000).toFixed(1)} s elapsed · </>}{(call.timeoutMs/1000).toFixed(1)} s timeout · {((call.remainingMs??call.budgetAtStartMs)/1000).toFixed(1)} s active budget {call.remainingMs==null?'at start':'remaining'}</p>
+     <p>{call.phase&&<>{call.phase} · </>}{call.validationIssue&&<>{format(call.validationIssue)} · </>}{call.elapsedMs!=null&&<>{(call.elapsedMs/1000).toFixed(1)} s elapsed · </>}{(call.timeoutMs/1000).toFixed(1)} s timeout · {((call.remainingMs??call.budgetAtStartMs)/1000).toFixed(1)} s active budget {call.remainingMs==null?'at start':'remaining'}</p>
      {call.turnElapsedMs!=null&&<p>Turn observed for {(call.turnElapsedMs/1000).toFixed(1)} s{call.thinkingLevel&&` · Gemini thinking: ${call.thinkingLevel}`}{call.thinkingBudget!=null&&` · Gemini thinking budget: ${call.thinkingBudget} tokens`}</p>}
      {call.promptBytes!=null&&<p>{call.promptBytes} prompt bytes · {call.responseFormat}{call.sessionCreationMs!=null&&` · session setup ${call.sessionCreationMs} ms`}</p>}
      {call.attempts?.map((attempt,index)=><p key={index}>{attempt.model} · {format(attempt.state)} · {attempt.elapsedMs} ms{attempt.schedulerWaitMs!=null&&` · ${attempt.schedulerWaitMs} ms queued`}{attempt.observedIterations&&` · ${attempt.observedIterations} observed model messages`}</p>)}
@@ -89,6 +90,7 @@ export function Workflow({incident}:{incident?:Incident}){
    })}
   </div>
  </Panel>
+ <MemoryEvidence incident={incident}/>
  <Panel title="TrueForge delegation" action={<span className="micro-label">Orchestrator · main</span>}>
   <div className="panel-body">
    <p>{delegationStatus}</p>

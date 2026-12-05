@@ -124,19 +124,33 @@ export function Detail({incident,baseline,notify,go}:{incident:Incident,baseline
   {tab==='Activity'&&<Panel title="Incident timeline"><Timeline events={incident.timeline}/></Panel>}
  </>
 }
+export function MemoryEvidence({incident}:{incident:Incident}){
+ const {memoryRead:read,memoryWrite:write}=incident
+ if(!read&&!write)return null
+ return <Panel title="Incident memory"><div className="panel-body">
+  {read&&<div className="record"><div><strong>{read.source} · {format(read.status)}</strong>
+   {read.reason&&<p>{format(read.reason)}</p>}
+   {read.timestamp&&<p>Retrieved {date(read.timestamp)} · <code>{read.eventId}</code></p>}
+   {read.includedInAssessment&&<p>Provided to the Orchestrator as historical context.</p>}
+   {read.related?.map(item=><p key={item.incidentId}><code>{item.incidentId}</code> · {format(item.priorOutcome)}{item.finding&&` · ${item.finding.diagnosis} · ${item.finding.setting}`}</p>)}
+  </div></div>}
+  {write&&<div className="record"><div><strong>Native write · {format(write.status)}</strong><p>{write.reason&&format(write.reason)} {write.timestamp&&date(write.timestamp)} <code>{write.key}</code></p></div></div>}
+ </div></Panel>
+}
 export function MemoryScreen({state,initial}:{state:Snapshot,initial:string}){
  const [query,setQuery]=useState(initial)
  const records=state.memory.filter(m=>[m.title,m.service,m.id,m.cause].join(' ').toLowerCase().includes(query.toLowerCase()))
- return <Panel title="Historical incident signatures" action={<div className="inline"><span className="micro-label">Local SQLite</span><span className="micro-label">{records.length} records</span></div>}>
+ const recent=state.incidents.find(i=>i.memoryRead||i.memoryWrite)
+ return <><Panel title="Historical incident signatures" action={<div className="inline"><span className="micro-label">{state.nativeMemoryStatus==='verified'?'TrueForge verified · SQLite history':'Local SQLite'}</span><span className="micro-label">{records.length} records</span></div>}>
   <div className="filters"><label className="search-input"><Search size={16}/><input aria-label="Search memory" placeholder="Search by incident, service or cause…" value={query} onChange={e=>setQuery(e.target.value)}/></label></div>
-  <div className="panel-body">{!records.length&&<Empty title="No matching historical incidents"/>}{records.map(m=><details className="memory-record" key={m.id}><summary><span><strong>{m.title}</strong><small>{m.id} · {m.service} · {m.seeded?'Seeded synthetic incident':'Simulation run'}{m.createdAt&&' · '+date(m.createdAt)}</small></span><Badge value={m.outcome}/></summary><p>{m.cause||'Cause was not determined'}</p><p>{m.successfulFix||'No successful fix recorded'}</p><p>{m.lessons}</p><details><summary>Stored evidence and decisions</summary><pre>{JSON.stringify(m,null,2)}</pre></details></details>)}</div>
- </Panel>
+  <div className="panel-body">{!records.length&&<Empty title="No matching historical incidents"/>}{records.map(m=><details className="memory-record" key={m.id}><summary><span><strong>{m.title}</strong><small>{m.id} · {m.service} · {m.seeded?'Seeded synthetic incident':'Simulation run'}{m.createdAt&&' · '+date(m.createdAt)}</small></span><Badge value={m.outcome}/></summary><p>{m.cause||'Cause was not determined'}</p><p>{m.successfulFix||'No successful fix recorded'}</p><p>{m.lessons}</p>{m.nativeMemory&&<p>TrueForge write · {format(m.nativeMemory.status)}{m.nativeMemory.reason&&' · '+format(m.nativeMemory.reason)} {m.nativeMemory.timestamp&&date(m.nativeMemory.timestamp)} <code>{m.nativeMemory.key}</code></p>}<details><summary>Stored evidence and decisions</summary><pre>{JSON.stringify(m,null,2)}</pre></details></details>)}</div>
+ </Panel>{recent&&<MemoryEvidence incident={recent}/>}</>
 }
 export function Reports({incident}:{incident?:Incident}){
  if(!incident?.report)return <Panel title="Incident reports"><Empty title="No report available">Reports are generated when an incident reaches its final state.</Empty></Panel>
  const {report}=incident
  const endpoint='/api/incidents/'+incident.id+'/report/'
- return <div className="print-report"><Panel title={incident.title} action={<div className="actions"><a className="button secondary small" href={endpoint+'json'} download>JSON</a><button className="button secondary small" onClick={()=>window.print()}>Print</button><a className="button primary small" href={endpoint+'pdf'} download><ArrowDownToLine size={15}/>PDF</a></div>}>
+ return <div className="print-report"><MemoryEvidence incident={incident}/><Panel title={incident.title} action={<div className="actions"><a className="button secondary small" href={endpoint+'json'} download>JSON</a><button className="button secondary small" onClick={()=>window.print()}>Print</button><a className="button primary small" href={endpoint+'pdf'} download><ArrowDownToLine size={15}/>PDF</a></div>}>
   <div className="panel-body"><div className="inline"><FileText size={18}/><code>{incident.id}</code><Badge value={incident.severity}/><Badge value={incident.status}/></div><p>{report.summary}</p>
   {incident.investigation&&<p>{investigationMode(incident.investigation)} · {((incident.investigation.reportReadyMs??incident.investigation.workflowMs??0)/1000).toFixed(1)} s active · {(incident.investigation.approvalWaitMs/1000).toFixed(1)} s awaiting approval</p>}
   {report.modelSummary&&<><h3>TrueForge summary · {report.model}</h3><p>{report.modelSummary}</p><p>{report.modelRemainingRisks}</p><p>Evidence {report.modelReferences?.join(', ')}</p></>}
@@ -152,7 +166,7 @@ export function Reports({incident}:{incident?:Incident}){
 }
 
 export type Preferences={speed:number,timeout:number,failure:string}
-export function Settings({preferences,setPreferences,theme,toggleTheme,reset,guide,token,investigationEnabled,nativeApprovalStatus,nativeSubagentsStatus}:{preferences:Preferences,setPreferences:(p:Preferences)=>void,theme:string,toggleTheme:()=>void,reset:()=>void,guide:()=>void,token:string,investigationEnabled:boolean,nativeApprovalStatus?:Snapshot['nativeApprovalStatus'],nativeSubagentsStatus?:Snapshot['nativeSubagentsStatus']}){
+export function Settings({preferences,setPreferences,theme,toggleTheme,reset,guide,token,investigationEnabled,nativeApprovalStatus,nativeSubagentsStatus,nativeMemoryStatus}:{preferences:Preferences,setPreferences:(p:Preferences)=>void,theme:string,toggleTheme:()=>void,reset:()=>void,guide:()=>void,token:string,investigationEnabled:boolean,nativeApprovalStatus?:Snapshot['nativeApprovalStatus'],nativeSubagentsStatus?:Snapshot['nativeSubagentsStatus'],nativeMemoryStatus?:Snapshot['nativeMemoryStatus']}){
  return <div className="dual settings-grid"><Panel title="Simulation settings"><div className="panel-body settings">
   <label className="field">Simulation speed<select value={preferences.speed} onChange={e=>setPreferences({...preferences,speed:Number(e.target.value)})}><option value="0.45">Accelerated · 4 seconds</option><option value="1">Quick · ~10 seconds</option><option value="26">Presentation · ~3 minutes</option></select></label>
   <label className="field">Approval timeout (seconds)<input type="number" min="1" max="3600" value={preferences.timeout} onChange={e=>setPreferences({...preferences,timeout:Number(e.target.value)})}/></label>
@@ -162,7 +176,8 @@ export function Settings({preferences,setPreferences,theme,toggleTheme,reset,gui
  </div></Panel><Panel title="TrueForge integration" action={<ShieldCheck size={17} className="muted"/>}><TrueForgeRuntime token={token} investigationEnabled={investigationEnabled} nativeEnabled={!!nativeApprovalStatus&&nativeApprovalStatus!=='disabled'}/><div className="panel-body">
  <div className="record"><strong>Tool Approval</strong><span className="micro-label">{nativeApprovalStatus==='verified'?'TrueForge verified':nativeApprovalStatus==='unverified'?'Native enabled · awaiting verification':'Local demo'}</span></div>
  <div className="record"><strong>Sub-Agents</strong><span className="micro-label">{nativeSubagentsStatus==='verified'?'TrueForge verified':nativeSubagentsStatus==='unverified'?'Awaiting native execution':'Local workflow'}</span></div>
- {['Memory','Context Engineering','Tool registry and reusable skills','Sandboxed Code Execution'].map(s=><div className="record" key={s}><strong>{s}</strong><span className="micro-label">Local</span></div>)}
+ <div className="record"><strong>Memory</strong><span className="micro-label">{nativeMemoryStatus==='verified'?'TrueForge verified':nativeMemoryStatus==='unverified'?'Awaiting native retrieval':'Local SQLite'}</span></div>
+ {['Context Engineering','Tool registry and reusable skills','Sandboxed Code Execution'].map(s=><div className="record" key={s}><strong>{s}</strong><span className="micro-label">Local</span></div>)}
  <p className="muted">The other TrueForge-native capabilities are planned for subsequent phases.</p>
  </div></Panel></div>
 }

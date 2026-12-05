@@ -10,6 +10,7 @@ import {localNarrator} from './local-model.js';
 import {createTrueForgeAdapter} from './trueforge.js';
 import {executionMode} from './reporting.js';
 import {createNativeApproval,mountApprovalBridge,nativeApprovalSettings} from './native-approval.js';
+import {createNativeMemory} from './native-memory.js';
 import {createInvestigation} from './investigation.js';
 try{process.loadEnvFile();}catch(error){if(error.code!=='ENOENT')throw error;}
 const {values:cli}=parseArgs({options:{port:{type:'string'},host:{type:'string'},strictPort:{type:'boolean'}}});
@@ -30,7 +31,7 @@ const stageTimeouts=Object.fromEntries(['plan','assess','conclude','report'].fla
 }));
 const engine=createEngine(database,650,localNarrator(process.env.OLLAMA_MODEL),reasoning,{
  callMs,stageTimeouts,nativeSubagents:!!reasoning&&process.env.TRUEFORGE_NATIVE_SUBAGENTS==='true',modelPlanning:process.env.TRUEFORGE_MODEL_PLANNING==='true'
-},native);
+},native,reasoning?createNativeMemory(trueforge.approvalTransport,process.env.TRUEFORGE_MEMORY_AGENT_ID?.trim()):null);
 const app=express();
 const token=randomUUID();
 app.disable('x-powered-by');
@@ -94,6 +95,16 @@ app.get('/api/incidents/:id/report/:format',(req,res)=>{
 Thread ${child.threadId} (parent ${child.parentThreadId})
 ${child.finding?.summary||child.failure||''} ${child.finding?.references.join(', ')||''}`).join('\n'));
  if(report.investigation?.delegationFallback)section('Delegation fallback',report.investigation.delegationFallback);
+ if(report.memoryRead||report.memoryWrite){
+  const read=report.memoryRead,write=report.memoryWrite;
+  section('Incident memory',[
+   read&&`${read.source} retrieval · ${read.status}${read.reason?' · '+read.reason:''}`,
+   read?.timestamp&&`Retrieved ${read.timestamp} · event ${read.eventId}`,
+   ...((read?.related||[]).map(item=>`Related incident ${item.incidentId} · ${item.priorOutcome} · ${item.key}`)),
+   read?.includedInAssessment&&'Historical findings provided to the Orchestrator.',
+   write&&`Native write · ${write.status}${write.reason?' · '+write.reason:''}${write.timestamp?' · '+write.timestamp:''}${write.key?' · '+write.key:''}`
+  ].filter(Boolean).join('\n'));
+ }
  section('Execution mode',({ai_driven:'AI-driven investigation',hybrid:'Hybrid · AI and deterministic stages',deterministic:'Deterministic investigation'})[mode]);
  if(report.investigation?.fallbackReason)section('Investigation continuation',report.investigation.fallbackReason.replaceAll('_',' '));
  section('Executive summary',report.summary);
