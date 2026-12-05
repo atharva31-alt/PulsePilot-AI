@@ -1,0 +1,56 @@
+import {expect,test} from '@playwright/test'
+
+test('onboard and inspect a service on narrow screens in both themes',async({page},info)=>{
+ let services:any[]=[]
+ await page.route('**/api/monitoring',async route=>{
+  if(route.request().method()==='POST'){
+   const input=route.request().postDataJSON()
+   expect(input).toMatchObject({name:'Public storefront',url:'https://example.com/',interval:60})
+   const last={id:'check-1',outcome:'healthy',httpStatus:200,responseMs:56,checkedAt:'2026-12-05T13:00:00Z'}
+   services=[{...input,id:'example-1',last,checks:1,successes:1,failures:0,responses:1,responseTotal:56,history:[last]}]
+   return route.fulfill({json:services[0]})
+  }
+  await route.fulfill({json:{services,incidents:[]}})
+ })
+ await page.route('**/api/monitoring/example-1',async route=>{
+  const input=route.request().postDataJSON()
+  if(input.action==='remove')services=[]
+  else if(input.action==='pause')services[0].paused=true
+  else if(input.action==='resume')services[0].paused=false
+  else if(input.action==='edit')Object.assign(services[0],input.service)
+  await route.fulfill({json:services[0]||{removed:true}})
+ })
+ await page.goto('/#connected-services')
+ await expect(page.getByRole('heading',{name:'Connected Services'})).toBeVisible()
+ await page.getByRole('button',{name:'Connect your first service'}).click()
+ const dialog=page.getByRole('dialog',{name:'Connect service'})
+ await dialog.getByLabel('Service name').fill('Public storefront')
+ await dialog.getByLabel('Website URL').fill('https://example.com/')
+ await dialog.getByRole('button',{name:'Connect service'}).click()
+ await expect(page.getByRole('status')).toContainText('Service registered')
+ await page.setViewportSize({width:1440,height:900})
+ await page.screenshot({path:info.outputPath('connected-services-desktop-dark.png'),fullPage:true})
+ await page.setViewportSize({width:390,height:900})
+ await page.screenshot({path:info.outputPath('connected-services-mobile-dark.png'),fullPage:true})
+ await page.getByRole('button',{name:/Public storefront/}).click()
+ await expect(page.getByRole('heading',{name:'Availability history'})).toBeVisible()
+ await page.getByRole('button',{name:'Toggle color theme'}).click()
+ for(const width of [320,360,375,390,414,768,1024,1280,1440,1920]){
+  await page.setViewportSize({width,height:900})
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth),String(width)).toBeLessThanOrEqual(width)
+ }
+ await page.setViewportSize({width:1440,height:900})
+ await page.screenshot({path:info.outputPath('service-details-desktop-light.png'),fullPage:true})
+ await page.setViewportSize({width:390,height:900})
+ await page.screenshot({path:info.outputPath('service-details-mobile-light.png'),fullPage:true})
+ await page.getByRole('button',{name:'Pause',exact:true}).click()
+ await expect(page.getByRole('button',{name:'Resume',exact:true})).toBeVisible()
+ await page.getByRole('button',{name:'Resume',exact:true}).click()
+ await page.getByRole('button',{name:'Edit settings'}).click()
+ await page.getByLabel('Service name').fill('Storefront edited')
+ await page.getByRole('button',{name:'Save settings'}).click()
+ await expect(page.getByRole('heading',{name:'Storefront edited'})).toBeVisible()
+ await page.getByRole('button',{name:'Remove service'}).click()
+ await page.getByRole('dialog',{name:'Remove service'}).getByRole('button',{name:'Remove service'}).click()
+ await expect(page.getByRole('button',{name:'Connect your first service'})).toBeVisible()
+})

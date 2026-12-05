@@ -1,3 +1,4 @@
+import {compactionEvidence} from './context.js';
 import {setTimeout as delay} from 'node:timers/promises';
 import {z} from 'zod';
 import {inspectDelegation} from './native-delegation.js';
@@ -189,7 +190,9 @@ export function createTrueForgeAdapter(env=process.env,{pollMs=500}={}){
     data:z.array(z.object({type:z.string()}).passthrough()),pagination:z.object({next_page_token:z.string().nullish()})
    }),signal);
    if(pagination.next_page_token)throw new RuntimeFailure('protocol_error');
-   observed=data.filter(event=>event.type==='model.message').length||undefined;
+   const compacted=compactionEvidence(data);
+   if(compacted.length)diagnostics.nativeCompaction=compacted;
+   observed=data.filter(event=>event.type==='model.message').length+compacted.length||undefined;
    if(!data.some(event=>event.type==='thread.created'))return;
    let latest;
    try{latest=inspectDelegation(data,delegation);}
@@ -226,6 +229,7 @@ export function createTrueForgeAdapter(env=process.env,{pollMs=500}={}){
      ...(reasoning?{response_format:responseFormat}:{}),
      config:{
       sandbox:{enabled:false},web_search:{enabled:false},dynamic_sub_agents:{enabled:!!delegation},
+      ...(reasoning?.contextInspection?{context_management:{compaction:{enabled:true},large_tool_response:{enabled:false}}}:{}),
       ask_user_questions:{enabled:false},generative_ui:{enabled:false},iteration_limit:iterations
      },
      mcp_servers:[],skills:[]
@@ -261,12 +265,14 @@ export function createTrueForgeAdapter(env=process.env,{pollMs=500}={}){
     await refreshChild();
     if(child?.status!=='completed')throw new RuntimeFailure('delegation_failed');
    }
-   if(!delegation&&permit.metered&&terminal&&!signal.aborted){
+   if(!delegation&&(permit.metered||reasoning?.contextInspection)&&terminal&&!signal.aborted){
     try{
      const {data,pagination}=await request(sessionPath+'/turns/'+encodeURIComponent(turnId)+'/events?limit=100',z.object({
-      data:z.array(z.object({type:z.string()})),pagination:z.object({next_page_token:z.string().nullish()})
+      data:z.array(z.object({type:z.string()}).passthrough()),pagination:z.object({next_page_token:z.string().nullish()})
      }),AbortSignal.any([signal,AbortSignal.timeout(500)]));
-     const count=data.filter(event=>event.type==='model.message').length;
+     const compacted=compactionEvidence(data);
+     if(compacted.length)diagnostics.nativeCompaction=compacted;
+     const count=data.filter(event=>event.type==='model.message').length+compacted.length;
      if(count)diagnostics.observedIterations=count;
      if(count&&!pagination.next_page_token&&state.status==='done')observed=count;
     }catch{}

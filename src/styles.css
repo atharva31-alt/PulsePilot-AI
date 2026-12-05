@@ -414,3 +414,18 @@ dialog{max-height:calc(100dvh - 24px);overscroll-behavior:contain}
 .workflow-details pre{max-height:min(280px,40dvh);overflow:auto;overscroll-behavior:contain}
 .workflow-details details>summary{padding-block:4px}
 .lower-grid .timeline.compact{max-height:160px}
+
+.monitor-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,275px),1fr));gap:var(--space-3)}
+.monitor-card{display:grid;grid-template-columns:auto minmax(0,1fr) auto;text-align:left}
+button.monitor-card:hover{background:var(--hover)}
+.monitor-card>svg{color:var(--lime)}
+.monitor-url{overflow-wrap:anywhere}
+.monitor-form{display:grid;gap:var(--space-3)}
+.monitor-form details>.monitor-grid{margin-top:var(--space-3);grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr))}
+.workspace-mode select{width:100%}
+.compact-mode{display:none}
+@media(min-width:801px){
+ .sidebar-collapsed .workspace-mode{display:none}
+ .sidebar-collapsed .compact-mode{display:grid;margin-inline:auto}
+}
+@media(max-width:480px){.monitor-card{grid-template-columns:auto minmax(0,1fr)}.monitor-card>:last-child{grid-column:2}}

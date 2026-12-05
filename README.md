@@ -49,3 +49,11 @@ tests/               Node tests and Playwright desktop/mobile journeys
 - [Guided demo](DEMO_GUIDE.md)
 - [Testing](TESTING.md)
 - [TrueForge and MCP](TRUEFORGE_INTEGRATION.md)
+
+## Live Monitoring
+
+Choose **Live Monitoring** in the workspace selector, then open **Connected Services**. Register a public HTTP or HTTPS health URL. The default checks every 60 seconds, times out after 5 seconds, treats HTTP 200–399 as healthy, and opens an incident after three consecutive failures. The optional latency limit counts slow successful HTTP responses as failures. Availability is the percentage of successful checks among observed checks. It does not estimate unobserved time. Response times measure time to HTTP headers, including DNS and redirects.
+
+Connected Services supports settings edits, pause/resume, a manual check with a 10-second cooldown, details, and confirmed removal. Register a different service to change the monitored URL so observations remain attributable to the original endpoint. The app retains up to 100 recent checks per service, plus aggregate counts and incident evidence. A successful check closes an open monitoring incident. With TrueForge investigations enabled, the incident can have an AI assessment based on external observations only. Monitoring and simulation store separate data, and monitoring reports export separately as JSON. The infrastructure integration cards are planned.
+
+Use this prototype on a trusted local machine. Only public HTTP(S) destinations on standard ports are allowed. The monitor validates DNS answers and redirects, pins each connection to a validated address, rejects HTTPS downgrades, discards response bodies, and limits request time and concurrency. Network routing and firewall policy remain important defense in depth. Monitor only sites you are authorized to check. A read-only health endpoint is preferred.

@@ -1,3 +1,5 @@
+import {createMonitoring,serviceAction,serviceInput} from './monitoring.js';
+import {liveDiagnosis} from './live-diagnosis.js';
 import express from 'express';
 import {z} from 'zod';
 import {randomUUID} from 'node:crypto';
@@ -22,7 +24,7 @@ const trueforge=createTrueForgeAdapter();
 const nativeSettings=nativeApprovalSettings();
 if(nativeSettings&&!['127.0.0.1','localhost','::1'].includes(host))throw Error('Phase 3 requires a loopback PulsePilot host');
 const native=nativeSettings?createNativeApproval(trueforge.approvalTransport,nativeSettings):null;
-const reasoning=process.env.TRUEFORGE_INVESTIGATION==='true'?createInvestigation(trueforge):null;
+const reasoning=process.env.TRUEFORGE_INVESTIGATION==='true'?createInvestigation(trueforge,{maxTokens:z.coerce.number().int().min(600).max(4500).parse(process.env.PULSE_CONTEXT_TOKENS??3200)}):null;
 const timeoutSetting=z.coerce.number().int().min(500).max(60000);
 const callMs=reasoning?timeoutSetting.parse(process.env.TRUEFORGE_REASONING_TIMEOUT_MS??30000):30000;
 const stageTimeouts=Object.fromEntries(['plan','assess','conclude','report'].flatMap(stage=>{
@@ -32,6 +34,7 @@ const stageTimeouts=Object.fromEntries(['plan','assess','conclude','report'].fla
 const engine=createEngine(database,650,localNarrator(process.env.OLLAMA_MODEL),reasoning,{
  callMs,stageTimeouts,memorySearchTimeoutMs:reasoning&&process.env.TRUEFORGE_MEMORY_AGENT_ID?.trim()?timeoutSetting.parse(process.env.TRUEFORGE_MEMORY_SEARCH_TIMEOUT_MS??20000):undefined,nativeSubagents:!!reasoning&&process.env.TRUEFORGE_NATIVE_SUBAGENTS==='true',modelPlanning:process.env.TRUEFORGE_MODEL_PLANNING==='true'
 },native,reasoning?createNativeMemory(trueforge.approvalTransport,process.env.TRUEFORGE_MEMORY_AGENT_ID?.trim()):null);
+const monitoring=createMonitoring(database,{diagnose:reasoning?liveDiagnosis(trueforge):undefined});
 const app=express();
 const token=randomUUID();
 app.disable('x-powered-by');
@@ -68,6 +71,18 @@ function mutation(schema,handler){
   try{res.json(await handler(req,parsed.data));}catch(error){res.status(409).json({error:error.message});}
  };
 }
+app.get('/api/monitoring/incidents/:id/report',(req,res)=>{
+ const incident=monitoring.incident(req.params.id);
+ if(!incident)return res.status(404).json({error:'Monitoring incident not found'});
+ res.attachment(incident.id+'.json').json({source:'live_http_monitoring',...incident});
+});
+app.get('/api/monitoring',(_req,res)=>res.json(monitoring.snapshot()));
+app.post('/api/monitoring',mutation(serviceInput,async(_req,input)=>{
+ const service=monitoring.add(input);
+ try{await monitoring.run(service.id);}catch{}
+ return {...service,...monitoring.snapshot().services.find(item=>item.id===service.id)};
+}));
+app.post('/api/monitoring/:id',mutation(serviceAction,(req,input)=>monitoring.action(req.params.id,input)));
 app.post('/api/incidents',mutation(launch,(_req,data)=>({id:engine.create(data).id})));
 app.post('/api/incidents/:id/approval',mutation(decision,(req,data)=>engine.decide(req.params.id,data)));
 app.post('/api/reset',mutation(z.object({}).strict(),()=>{engine.reset();return {ok:true};}));
@@ -144,4 +159,11 @@ if(existsSync('dist/index.html')&&process.env.PULSE_VITE!=='1'){
  app.use(vite.middlewares);
 }
 app.use((error,_req,res,_next)=>res.status(error.status||500).json({error:error.status===400?'Malformed JSON':'Request failed'}));
-app.listen(port,host,()=>console.log(`PulsePilot AI running at http://localhost:${port}`));
+const listener=app.listen(port,host,()=>console.log(`PulsePilot AI running at http://localhost:${port}`));
+
+for(const signal of ['SIGINT','SIGTERM'])process.once(signal,async()=>{
+ listener.close();
+ await monitoring.close();
+ engine.close();
+ listener.closeAllConnections();
+});

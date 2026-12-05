@@ -90,6 +90,21 @@ export function Workflow({incident}:{incident?:Incident}){
    })}
   </div>
  </Panel>
+ <Panel title="Context engineering"><div className="panel-body workflow-details">
+  {!incident.investigation?.modelCalls?.some(call=>call.contextInspection)&&<p>Local workflow. No model context assembled for this incident.</p>}
+  {incident.investigation?.modelCalls?.filter(call=>call.contextInspection).map(call=>{
+   const context=call.contextInspection!
+   return <details className="memory-record" key={call.stage}><summary><span><strong>{format(call.stage)}</strong><small>{context.estimatedTokens} estimated data tokens · {context.bytes} bytes</small></span></summary>
+    <p>Prepared in {context.preparationMs.toFixed(1)} ms · data budget {context.budget} estimated tokens</p>
+    <p>Included · {context.included.map(item=>item.id+' ('+format(item.source)+')').join(', ')||'None'}</p>
+    <p>Excluded · {context.excluded.map(item=>item.id).join(', ')||'None'}</p>
+    <p>Historical references · {context.memoryIds.join(', ')||'None'}</p>
+    {call.usage?.total_input_tokens!=null&&<p>Runtime input usage · {call.usage.total_input_tokens} tokens</p>}
+    {call.nativeCompaction?.length?<p>TrueForge compaction verified · {call.nativeCompaction.map(event=>event.eventId).join(', ')}</p>:<p>Local assembly recorded. No native compaction event observed.</p>}
+    {call.status!=='completed'&&<p>Model stage · {format(call.status)}</p>}
+   </details>
+  })}
+ </div></Panel>
  <MemoryEvidence incident={incident}/>
  <Panel title="TrueForge delegation" action={<span className="micro-label">Orchestrator · main</span>}>
   <div className="panel-body">
