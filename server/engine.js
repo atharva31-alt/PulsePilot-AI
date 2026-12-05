@@ -58,7 +58,7 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=
  }
  async function writeMemory(i,record){
   const {key,text,finding}=memoryNote(i);
-  const result=await nativeMemory('memory_add',{content:text},12000);
+  const result=await nativeMemory('memory_add',{content:text},budgetOptions?.memoryWriteTimeoutMs??20000);
   if(state.get(i.id)!==i)return;
   record.nativeMemory={...result,key,finding};
   db.prepare('UPDATE memory SET data=? WHERE id=?').run(JSON.stringify(record),i.id);

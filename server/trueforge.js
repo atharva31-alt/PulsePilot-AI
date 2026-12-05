@@ -34,6 +34,7 @@ const configSchema=z.object({
  fallbackModels:z.array(modelName).max(2),
  rpm:z.record(z.string(),z.number().int().min(1).max(600)),
  iterationLimit:z.coerce.number().int().min(2).max(6),
+ delegatedAssessmentIterations:z.coerce.number().int().min(2).max(6),
  reasoningFormat:z.enum(['json_object','json_schema']),
  geminiThinkingLevel:z.enum(['minimal','low','medium','high']).optional(),
  geminiThinkingBudget:z.coerce.number().int().min(0).max(32768).optional(),
@@ -51,6 +52,7 @@ const failureMessages={
  delegation_failed:'Native child evidence was incomplete or invalid.',
  overloaded:'TrueForge or its model provider is temporarily overloaded.',
  transient_connection:'The model provider connection failed.',
+ quota_unavailable:'No immediate model quota remains for assessment recovery.',
  iteration_limit:'TrueForge exhausted the bounded model iteration allowance.',
  runtime_error:'TrueForge could not complete the request.',
  model_error:'The TrueForge model did not return a usable response. Check the turn in TrueForge.',
@@ -77,6 +79,7 @@ function options(env){
  const parsed=configSchema.safeParse({
   rpm,fallbackModels:(env.TRUEFORGE_FALLBACK_MODELS||'').split(',').map(name=>name.trim()).filter(Boolean),
   iterationLimit:env.TRUEFORGE_REASONING_ITERATIONS??3,
+  delegatedAssessmentIterations:env.TRUEFORGE_DELEGATED_ASSESSMENT_ITERATIONS??5,
   url:env.TRUEFORGE_BASE_URL||'http://localhost:8790',
   token:env.TRUEFORGE_TOKEN?.trim()||undefined,
   model:env.TRUEFORGE_MODEL?.trim()||undefined,
@@ -177,22 +180,26 @@ export function createTrueForgeAdapter(env=process.env,{pollMs=500}={}){
  async function invoke(reasoning,model,signal){
   const timeout=signal;
   const delegation=reasoning?.delegation;
-  const cap=config.rpm[model]??Infinity;
-  const iterations=delegation?Math.max(2,Math.min(config.iterationLimit,Math.floor(cap/2))):reasoning?config.iterationLimit:2;
+  const cap=config.rpm[model]??config.rpm['*']??Infinity;
+  const iterations=delegation?Math.max(2,Math.min(config.delegatedAssessmentIterations,Math.floor(cap/2))):reasoning?(reasoning.iterationLimit??config.iterationLimit):2;
   const diagnostics={phase:'rate scheduler',model,iterationLimit:iterations};
   if(reasoning)Object.assign(diagnostics,{responseFormat:config.reasoningFormat,promptBytes:Buffer.byteLength(reasoning.instructions)+Buffer.byteLength(reasoning.input)});
   let sessionPath;
   let turnStartedAt;
   let terminal=false;
-  let status,permit,observed,child;
+  let status,permit,observed,child,completeIterationRecord=false;
   async function refreshChild(){
    const {data,pagination}=await request(sessionPath+'/turns/'+encodeURIComponent(diagnostics.turnId)+'/events?limit=100',z.object({
     data:z.array(z.object({type:z.string()}).passthrough()),pagination:z.object({next_page_token:z.string().nullish()})
    }),signal);
    if(pagination.next_page_token)throw new RuntimeFailure('protocol_error');
+   completeIterationRecord=true;
    const compacted=compactionEvidence(data);
    if(compacted.length)diagnostics.nativeCompaction=compacted;
-   observed=data.filter(event=>event.type==='model.message').length+compacted.length||undefined;
+   const modelMessages=data.filter(event=>event.type==='model.message');
+   diagnostics.observedParentIterations=modelMessages.filter(event=>event.thread_id==='main').length;
+   diagnostics.observedChildIterations=modelMessages.filter(event=>event.thread_id!=='main').length;
+   observed=modelMessages.length+compacted.length||undefined;
    if(!data.some(event=>event.type==='thread.created'))return;
    let latest;
    try{latest=inspectDelegation(data,delegation);}
@@ -208,7 +215,7 @@ export function createTrueForgeAdapter(env=process.env,{pollMs=500}={}){
   }
   const queuedAt=performance.now();
   try{
-   permit=await scheduler.reserve(model,iterations*(delegation?2:1),signal);
+   permit=await scheduler.reserve(model,iterations*(delegation?2:1),signal,{immediate:reasoning?.immediateQuota});
    diagnostics.schedulerWaitMs=permit.waitMs;
    const nativeGemini=reasoning&&model.startsWith('google-gemini/');
    const thinkingLevel=nativeGemini?config.geminiThinkingLevel:undefined;
@@ -261,9 +268,9 @@ export function createTrueForgeAdapter(env=process.env,{pollMs=500}={}){
    const state=current.state;
    diagnostics.phase='turn result';
    if(state.metrics)diagnostics.usage=state.metrics;
-   if(delegation&&state.status==='done'){
+   if(delegation&&(state.status==='done'||state.status==='error'&&/iteration limit/i.test(state.message||''))){
     await refreshChild();
-    if(child?.status!=='completed')throw new RuntimeFailure('delegation_failed');
+    if(state.status==='done'&&child?.status!=='completed')throw new RuntimeFailure('delegation_failed');
    }
    if(!delegation&&(permit.metered||reasoning?.contextInspection)&&terminal&&!signal.aborted){
     try{
@@ -299,13 +306,13 @@ export function createTrueForgeAdapter(env=process.env,{pollMs=500}={}){
    diagnostics.safeRetry=delegation?turnStartedAt==null:terminal||turnStartedAt==null;
    status=reasoning?.signal.aborted?result('cancelled',{message:failureMessages.cancelled}):
     error?.code==='rate_limited'&&!(error instanceof RuntimeFailure)?errorResult(new RuntimeFailure('rate_limited')):
-    errorResult(error,signal);
+    error?.code==='quota_unavailable'?errorResult(new RuntimeFailure('quota_unavailable')):errorResult(error,signal);
    if(['rate_limited','overloaded'].includes(status.state)){
     status.retryAfterSeconds??=status.state==='rate_limited'?30:5;
     scheduler.cool(model,status.retryAfterSeconds*1000);
    }
   }finally{
-   permit?.settle(turnStartedAt==null||[429,503].includes(status.httpStatus)&&diagnostics.phase==='turn creation'?0:delegation&&status.state!=='completed'?undefined:observed);
+   permit?.settle(turnStartedAt==null||[429,503].includes(status.httpStatus)&&diagnostics.phase==='turn creation'?0:delegation&&status.state!=='completed'&&!(status.state==='iteration_limit'&&completeIterationRecord)?undefined:observed);
    if(turnStartedAt!=null)diagnostics.turnElapsedMs=Math.round(performance.now()-turnStartedAt);
    if(!terminal&&sessionPath&&turnStartedAt!=null){
     diagnostics.cancelTrigger=reasoning?.signal.aborted?'incident aborted':timeout.aborted?'client deadline':status.state;
@@ -338,7 +345,8 @@ export function createTrueForgeAdapter(env=process.env,{pollMs=500}={}){
   }
   const discoveryMs=Math.round(performance.now()-start);
   const attempts=[];
-  const candidates=selection.available;
+  const candidates=reasoning?.pinnedModel?selection.available.filter(model=>model===reasoning.pinnedModel):selection.available;
+  if(!candidates.length)return errorResult(new RuntimeFailure('no_model'));
   for(let index=0;index<candidates.length;index++){
    const model=candidates[index];
    if(scheduler.cooling(model)&&candidates.slice(index+1).some(name=>!scheduler.cooling(name))){

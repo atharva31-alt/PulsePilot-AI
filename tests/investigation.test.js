@@ -344,3 +344,73 @@ test('memory retrieval reserves time for assessment, safety checks and reporting
  assert.equal(memorySearchBudget(55000).timeoutMs,6000);
  assert.equal(memorySearchBudget(65000).timeoutMs,0);
 });
+
+const recoveryContext={finalOnly:true,alert:{service:'checkout-api'},observations:[{tool:'search_logs',records:[{id:'LOG-03'}]}],
+ failures:[],availableTools:{},allowedRemediations:{}};
+const recoveryOutput={type:'assessment',summary:'Investigate the log pattern.',status:'probable',supporting:['LOG-03'],
+ contradicting:[],limitations:[],alternative:null,strategy:null};
+
+test('oversized assessment fields report constraints and are corrected once without copying raw output',async()=>{
+ const requests=[];
+ const investigate=createInvestigation({async reason(options){
+  requests.push(options);
+  const output=requests.length===1?{...recoveryOutput,summary:'private-value'.repeat(24),limitations:['a','b','c']}:recoveryOutput;
+  return {state:'completed',model,content:JSON.stringify(output)};
+ }});
+ const result=await investigate('assess',recoveryContext,{timeoutMs:10000,signal:new AbortController().signal});
+ assert.equal(requests.length,2);
+ assert.equal(requests[1].immediateQuota,true);
+ assert.equal(requests[1].pinnedModel,model);
+ assert.ok(requests[1].timeoutMs<=8000);
+ assert.doesNotMatch(requests[1].input,/private-value/);
+ assert.deepEqual(result.diagnostics.validationErrors,[
+  {path:'summary',code:'too_big',maximum:260,observedSize:312},
+  {path:'limitations',code:'too_big',maximum:2,observedSize:3}
+ ]);
+ assert.equal(result.diagnostics.recoveryAttempt.status,'completed');
+});
+
+test('assessment continuation uses a verified child finding without redelegating',async()=>{
+ const requests=[];
+ const child={status:'completed',finding:{summary:'A connection error was observed.',references:['LOG-03']}};
+ const investigate=createInvestigation({async reason(options){
+  requests.push(options);
+  if(requests.length===1){options.onDelegation(child);return {state:'iteration_limit',diagnostics:{model,observedIterations:3}};}
+  return {state:'completed',model,content:JSON.stringify(recoveryOutput)};
+ }});
+ const result=await investigate('assess',recoveryContext,{timeoutMs:10000,signal:new AbortController().signal,onDelegation:()=>{}});
+ assert.ok(requests[0].delegation);
+ assert.equal(requests[1].delegation,undefined);
+ assert.deepEqual(JSON.parse(requests[1].input).verifiedChild,child.finding);
+ assert.equal(result.diagnostics.recoveryAttempt.kind,'continuation');
+ assert.equal(result.diagnostics.observedIterations,3);
+});
+
+test('assessment recovery stops on quota exhaustion and never retries invented confidence',async()=>{
+ let attempts=0;
+ const investigate=createInvestigation({async reason(){
+  attempts++;
+  return attempts===1?{state:'completed',content:'{'}:{state:'quota_unavailable'};
+ }});
+ await assert.rejects(investigate('assess',recoveryContext,{timeoutMs:10000}),error=>error.code==='invalid_model_output'&&error.diagnostics.recoveryAttempt.status==='quota_unavailable');
+ assert.equal(attempts,2);
+
+ let invalidAttempts=0;
+ const invalid=createInvestigation({async reason(){
+  invalidAttempts++;
+  return {state:'completed',content:JSON.stringify({...recoveryOutput,confidence:123})};
+ }});
+ await assert.rejects(invalid('assess',recoveryContext,{timeoutMs:10000}),error=>error.diagnostics.validationIssue==='unrecognized_keys');
+ assert.equal(invalidAttempts,1);
+});
+
+test('a corrected assessment still rejects fabricated evidence',async()=>{
+ let attempts=0;
+ const investigate=createInvestigation({async reason(){
+  attempts++;
+  return {state:'completed',content:attempts===1?'invalid':JSON.stringify({...recoveryOutput,supporting:['LOG-99']})};
+ }});
+ await assert.rejects(investigate('assess',recoveryContext,{timeoutMs:10000}),error=>
+  error.diagnostics.validationIssue==='unknown_or_conflicting_evidence'&&error.diagnostics.recoveryAttempt.status==='invalid_model_output');
+ assert.equal(attempts,2);
+});

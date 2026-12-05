@@ -32,7 +32,7 @@ const stageTimeouts=Object.fromEntries(['plan','assess','conclude','report'].fla
  return reasoning&&value?[[stage,timeoutSetting.parse(value)]]:[];
 }));
 const engine=createEngine(database,650,localNarrator(process.env.OLLAMA_MODEL),reasoning,{
- callMs,stageTimeouts,memorySearchTimeoutMs:reasoning&&process.env.TRUEFORGE_MEMORY_AGENT_ID?.trim()?timeoutSetting.parse(process.env.TRUEFORGE_MEMORY_SEARCH_TIMEOUT_MS??20000):undefined,nativeSubagents:!!reasoning&&process.env.TRUEFORGE_NATIVE_SUBAGENTS==='true',modelPlanning:process.env.TRUEFORGE_MODEL_PLANNING==='true'
+ callMs,stageTimeouts,memoryWriteTimeoutMs:reasoning&&process.env.TRUEFORGE_MEMORY_AGENT_ID?.trim()?timeoutSetting.parse(process.env.TRUEFORGE_MEMORY_WRITE_TIMEOUT_MS??20000):undefined,memorySearchTimeoutMs:reasoning&&process.env.TRUEFORGE_MEMORY_AGENT_ID?.trim()?timeoutSetting.parse(process.env.TRUEFORGE_MEMORY_SEARCH_TIMEOUT_MS??20000):undefined,nativeSubagents:!!reasoning&&process.env.TRUEFORGE_NATIVE_SUBAGENTS==='true',modelPlanning:process.env.TRUEFORGE_MODEL_PLANNING==='true'
 },native,reasoning?createNativeMemory(trueforge.approvalTransport,process.env.TRUEFORGE_MEMORY_AGENT_ID?.trim()):null);
 const monitoring=createMonitoring(database,{diagnose:reasoning?liveDiagnosis(trueforge):undefined});
 const app=express();
@@ -103,7 +103,9 @@ app.get('/api/incidents/:id/report/:format',(req,res)=>{
  if(modelCalls.length)section('Model execution',modelCalls.map(call=>{
   const attempts=call.attempts?.map(a=>`${a.model}: ${a.state} (${a.schedulerWaitMs??0} ms queued)`).join(', ');
   const usage=call.usage;
-  return `${call.stage}: ${call.status} · ${attempts||call.model||'No model selected'}${call.fallbackReason?' · fallback: '+call.fallbackReason:''}${usage?' · tokens in/out/thinking: '+[usage.total_input_tokens,usage.total_output_tokens,usage.total_reasoning_tokens].map(n=>n??'–').join('/') :''}`;
+  const validation=call.validationErrors?.map(issue=>issue.path+' '+issue.code+(issue.maximum!=null?' (max '+issue.maximum+', size '+(issue.observedSize??'unknown')+')':'')).join(', ');
+  const retry=call.recoveryAttempt;
+  return `${call.stage}: ${call.status} · ${attempts||call.model||'No model selected'}${call.fallbackReason?' · fallback: '+call.fallbackReason:''}${call.iterationLimit!=null?' · allowance '+call.iterationLimit+' per thread, total observed '+(call.observedIterations??'unknown')+(call.observedParentIterations!=null?' (parent '+call.observedParentIterations+', child '+(call.observedChildIterations??0)+')':''):''}${validation?' · validation '+validation:''}${retry?' · '+retry.kind+' '+retry.status+(retry.trigger?' after '+retry.trigger:'')+(retry.reason?' ('+retry.reason+')':''):''}${usage?' · tokens in/out/thinking: '+[usage.total_input_tokens,usage.total_output_tokens,usage.total_reasoning_tokens].map(n=>n??'–').join('/') :''}`;
  }).join('\n'));
  const delegation=report.investigation?.delegations||[];
  if(delegation.length)section('Native delegation',delegation.map(child=>`${child.name} · ${child.status} · ${child.durationMs??'–'} ms
@@ -118,6 +120,7 @@ ${child.finding?.summary||child.failure||''} ${child.finding?.references.join(',
    read?.timestamp&&`Retrieved ${read.timestamp} · event ${read.eventId}`,
    ...((read?.related||[]).map(item=>`Related incident ${item.incidentId} · ${item.priorOutcome}${item.key?' · '+item.key:''}`)),
    read?.includedInAssessment&&'Historical findings provided to the Orchestrator.',
+   write?.timings&&Object.entries(write.timings).filter(([,ms])=>ms!=null).map(([name,ms])=>name.replace(/Ms$/,'')+' '+ms+' ms').join(' · '),
    write&&`Native write · ${write.status}${write.reason?' · '+write.reason:''}${write.timestamp?' · '+write.timestamp:''}${write.key?' · '+write.key:''}`
   ].filter(Boolean).join('\n'));
  }

@@ -142,7 +142,7 @@ export function MemoryEvidence({incident}:{incident:Incident}){
    {read.includedInAssessment&&<p>Provided to the Orchestrator as historical context.</p>}
    {read.related?.map(item=><p key={item.incidentId}><code>{item.incidentId}</code> · {format(item.priorOutcome)}{item.finding&&` · ${item.finding.diagnosis} · ${item.finding.setting}`}</p>)}
   </div></div>}
-  {write&&<div className="record"><div><strong>Native write · {format(write.status)}</strong><p>{write.reason&&format(write.reason)} {write.timestamp&&date(write.timestamp)} <code>{write.key}</code></p></div></div>}
+  {write&&<div className="record"><div><strong>Native write · {format(write.status)}</strong>{write.reconciled&&<p>Verified from a persisted tool receipt after timeout.</p>}<p>{write.reason&&format(write.reason)} {write.timestamp&&date(write.timestamp)} <code>{write.key}</code></p>{write.timings&&<p>Budget {write.timings.budgetMs??'—'} ms · elapsed {write.timings.totalMs??'—'} ms · queued {write.timings.quotaWaitMs??'—'} ms · provider tool {write.timings.providerToolMs??'—'} ms</p>}</div></div>}
  </div></Panel>
 }
 export function MemoryScreen({state,initial}:{state:Snapshot,initial:string}){

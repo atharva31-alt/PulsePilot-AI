@@ -313,3 +313,21 @@ test('a five-RPM cap bounds native delegation to two iterations per thread',asyn
  const session=requests.find(request=>request.action==='POST /api/v1/sessions');
  assert.equal(session.body.agent.spec.config.iteration_limit,2);
 });
+
+test('unmetered native assessment gets five iterations without changing regular calls',async t=>{
+ const {adapter,requests}=await fixture(t);
+ await adapter.reason({...reasoning,signal:new AbortController().signal,delegation:{payload:'{}'}});
+ const session=requests.find(request=>request.action==='POST /api/v1/sessions');
+ assert.equal(session.body.agent.spec.config.iteration_limit,5);
+});
+
+test('recovery fails immediately when shared quota has no room',async t=>{
+ const {adapter,requests}=await fixture(t,{env:{TRUEFORGE_MODEL_RPM_LIMITS:JSON.stringify({[model]:2})}});
+ const signal=new AbortController().signal;
+ const reservation=await adapter.approvalTransport.reserve(model,2,signal);
+ try{
+  const result=await adapter.reason({...reasoning,signal,iterationLimit:2,immediateQuota:true,pinnedModel:model});
+  assert.equal(result.state,'quota_unavailable');
+  assert.ok(!requests.some(request=>request.action==='POST /api/v1/sessions'));
+ }finally{reservation.settle(0);}
+});

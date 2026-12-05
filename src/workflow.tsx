@@ -66,6 +66,9 @@ export function Workflow({incident}:{incident?:Incident}){
      {call.promptBytes!=null&&<p>{call.promptBytes} prompt bytes · {call.responseFormat}{call.sessionCreationMs!=null&&` · session setup ${call.sessionCreationMs} ms`}</p>}
      {call.attempts?.map((attempt,index)=><p key={index}>{attempt.model} · {format(attempt.state)} · {attempt.elapsedMs} ms{attempt.schedulerWaitMs!=null&&` · ${attempt.schedulerWaitMs} ms queued`}{attempt.observedIterations&&` · ${attempt.observedIterations} observed model messages`}</p>)}
      {call.fallbackReason&&<p>Fallback · {format(call.fallbackReason)}</p>}
+     {call.iterationLimit!=null&&<p>Iteration allowance {call.iterationLimit} per thread · {call.observedIterations??'unknown'} model calls observed{call.observedParentIterations!=null&&` · parent ${call.observedParentIterations}, child ${call.observedChildIterations??0}`}</p>}
+     {call.validationErrors?.map((issue,index)=><p key={index}>Validation <code>{issue.path}</code> · {format(issue.code)}{issue.maximum!=null&&` · max ${issue.maximum}`}{issue.minimum!=null&&` · min ${issue.minimum}`}{issue.expected&&` · expected ${issue.expected}`}{issue.observedSize!=null&&` · observed ${issue.observedSize}`}</p>)}
+     {call.recoveryAttempt&&<p>{format(call.recoveryAttempt.kind)} · {format(call.recoveryAttempt.status)}{call.recoveryAttempt.reason&&` · ${format(call.recoveryAttempt.reason)}`}{call.recoveryAttempt.elapsedMs!=null&&` · ${call.recoveryAttempt.elapsedMs} ms`}{call.recoveryAttempt.schedulerWaitMs!=null&&` · ${call.recoveryAttempt.schedulerWaitMs} ms queued`}</p>}
      {call.usage&&<p>Tokens in / out / thinking · {[call.usage.total_input_tokens,call.usage.total_output_tokens,call.usage.total_reasoning_tokens].map(n=>n??'—').join(' / ')}</p>}
      {call.runtimeTurnMs!=null&&<p>TrueForge turn duration {(call.runtimeTurnMs/1000).toFixed(1)} s</p>}
      {call.cancelTrigger&&<p>Cancel request {call.cancelRequest} · {call.cancelTrigger}</p>}

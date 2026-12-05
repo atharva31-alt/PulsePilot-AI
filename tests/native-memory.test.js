@@ -72,9 +72,10 @@ test('TrueForge error results distinguish explicit Zep timeouts from invalid res
  assert.equal(inspect('Error contacting Zep').reason,'invalid_tool_response');
 });
 
-function transportFor(t,{quotaWait=0,turnStatus='running',toolResponse=true,quotaBlocks=false}={}){
- const args={query:'checkout'};
- const trail=events('memory_search',args,JSON.stringify({facts:[{fact:memoryNote(incident).key}]}));
+function transportFor(t,{quotaWait=0,turnStatus='running',toolResponse=true,quotaBlocks=false,write=false}={}){
+ const args=write?{content:memoryNote(incident).text}:{query:'checkout'};
+ const trail=write?events('memory_add',args,'Saved. It will be available in future sessions once processed.'):
+  events('memory_search',args,JSON.stringify({facts:[{fact:memoryNote(incident).key}]}));
  trail[0].created_at='2026-12-05T10:59:59Z';
  const config={iteration_limit:2,memory:{enabled:true}};
  for(const name of ['sandbox','web_search','dynamic_sub_agents','ask_user_questions','generative_ui'])config[name]={enabled:false};
@@ -123,5 +124,16 @@ test('quota deadlines do not submit a turn and in-flight deadlines retain observ
   const running=transportFor(t,{toolResponse});
   assert.equal((await running.memory('memory_search',running.args,100)).reason,reason);
   assert.ok(running.paths.includes('/sessions/session-1/cancel'));
+ }
+});
+
+
+test('timed-out native writes reconcile an exact persisted receipt without submitting a second turn',async t=>{
+ for(const toolResponse of [true,false]){
+  const {memory,args,paths}=transportFor(t,{toolResponse,write:true});
+  const result=await memory('memory_add',args,100);
+  assert.equal(result.status,toolResponse?'verified':'fallback');
+  assert.equal(result.reconciled,toolResponse?true:undefined);
+  assert.equal(paths.filter(path=>path==='/sessions/session-1/turns').length,1);
  }
 });

@@ -99,7 +99,7 @@ export function createNativeMemory(transport,agentId){
   const elapsed=()=>Math.round(performance.now()-started);
   const timings={budgetMs:timeoutMs};
   const outcome=(status,fields={})=>({status,...fields,timings:{...timings,totalMs:elapsed()}});
-  let phase='runtime_setup',path,turnPath,turnCreatedAt,permit,observed,model;
+  let phase='runtime_setup',path,sessionId,turnId,turnPath,turnCreatedAt,permit,observed,model;
   let submitted=false,ended=false,queueAt,executionAt;
   const readEvents=async(eventSignal)=>{
    const trail=await transport.request(turnPath+'/events?limit=100',persisted,eventSignal);
@@ -119,14 +119,15 @@ export function createNativeMemory(transport,agentId){
    phase='session_setup';
    const {data:session}=await transport.request('/sessions',boundSession,signal,{agent:{name:agent.name},metadata:{source:'pulsepilot-ai',purpose:'incident-memory'}});
    if(session.agent.id!==agentId)throw Error('memory_scope_changed');
-   path='/sessions/'+encodeURIComponent(session.id);
+   sessionId=session.id;
+   path='/sessions/'+encodeURIComponent(sessionId);
    phase='turn_execution';
    executionAt=elapsed();
    submitted=true;
    let {data:turn}=await transport.request(path+'/turns',memoryTurn,signal,{
     stream:false,input:[{type:'user.message',content:JSON.stringify({task:tool==='memory_add'?'Remember the supplied content exactly.':'Search for the supplied query.',tool,args})}]
    });
-   const turnId=turn.id;
+   turnId=turn.id;
    turnCreatedAt=turn.created_at;
    turnPath=path+'/turns/'+encodeURIComponent(turnId);
    while(turn.state.status==='running'){
@@ -161,11 +162,17 @@ export function createNativeMemory(transport,agentId){
    if(error.code==='rate_limited'||signal.aborted&&phase==='quota_wait')reason='quota_exhausted';
    else if(signal.aborted){
     reason=phase+'_timeout';
-    if(phase==='turn_execution'){
-     timings.turnMs=elapsed()-executionAt;
+    if(phase==='turn_execution'||phase==='event_fetch'&&tool==='memory_add'){
+     timings.turnMs??=elapsed()-executionAt;
      if(turnPath)try{
       const events=await readEvents(AbortSignal.timeout(450));
       Object.assign(timings,turnTimings(events,turnCreatedAt));
+      if(tool==='memory_add'){
+       try{
+        const receipt=inspectMemoryEvents(events,tool,args);
+        return outcome('verified',{sessionId,turnId,...receipt,reconciled:true});
+       }catch{/* No durable acknowledgement. Keep SQLite and never replay the write. */}
+      }
       const root=events.filter(event=>event.type==='model.message'&&event.thread_id==='main');
       const call=root.flatMap(event=>event.tool_calls||[]).find(call=>call.tool_info?.type==='truefoundry-system'&&call.tool_info.name===tool);
       const response=call&&events.find(e=>e.type==='tool.response'&&e.thread_id==='main'&&e.tool_call_id===call.id);
