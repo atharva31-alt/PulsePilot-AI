@@ -60,3 +60,17 @@ test('onboard and inspect a service on narrow screens in both themes',async({pag
  await page.getByRole('dialog',{name:'Remove service'}).getByRole('button',{name:'Remove service'}).click()
  await expect(page.getByRole('button',{name:'Connect your first service'})).toBeVisible()
 })
+
+test('shows DNS failure as a local check result with safe diagnostics',async({page})=>{
+ const last={id:'check-dns',outcome:'dns_failure',httpStatus:null,responseMs:52,checkedAt:'2026-12-05T13:00:00Z',
+  diagnostics:{phase:'dns',dnsMethod:'system',dnsDurationMs:50,dnsErrorCode:'ENOTFOUND'}}
+ const service={id:'storefront',name:'Storefront',url:'https://example.com/',interval:60,timeoutMs:5000,
+  statusMin:200,statusMax:399,threshold:3,latencyMs:0,checks:3,failures:3,successes:0,history:[last],last}
+ await page.route('**/api/monitoring',route=>route.fulfill({json:{services:[service],incidents:[]}}))
+ await page.goto('/#connected-services?id=storefront')
+ await expect(page.getByText('Degraded',{exact:true})).toBeVisible()
+ await expect(page.getByText('The monitoring machine could not resolve this hostname. Other networks may still be able to reach it.').filter({visible:true})).toBeVisible()
+ await expect(page.getByText(/DNS system · DNS 50 ms · DNS error ENOTFOUND/).filter({visible:true})).toBeVisible()
+ await page.getByText('DNS resolution failed',{exact:true}).click()
+ await expect(page.getByText(/DNS system · DNS 50 ms · DNS error ENOTFOUND/).filter({visible:true})).toHaveCount(2)
+})

@@ -458,3 +458,5 @@ input:not([type=radio]):not([type=checkbox]),select,textarea{min-inline-size:0}
  .sidebar-collapsed .workspace-copy{display:block}
  .button.small{min-height:40px}
 }
+.check-diagnostics{white-space:normal;overflow-wrap:anywhere;max-inline-size:48ch}
+.check-diagnostics p+p{margin-top:var(--space-1)}

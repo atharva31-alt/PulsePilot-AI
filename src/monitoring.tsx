@@ -4,7 +4,9 @@ import {CartesianGrid,Line,LineChart,ResponsiveContainer,Tooltip,XAxis,YAxis} fr
 import {Badge,Empty,Modal,Panel} from './ui'
 import {date,format} from './model'
 
-type Check={id:string,outcome:string,httpStatus:number|null,responseMs:number,checkedAt:string}
+type Check={id:string,outcome:string,httpStatus:number|null,responseMs:number,checkedAt:string,diagnostics?:{
+ phase?:string,dnsMethod?:string,dnsDurationMs?:number,httpDurationMs?:number,dnsErrorCode?:string,systemDnsErrorCode?:string,errorCode?:string
+}}
 type Settings={name:string,url:string,description:string,interval:number,timeoutMs:number,statusMin:number,statusMax:number,threshold:number,latencyMs:number}
 type Service=Settings&{id:string,paused:boolean,checking:boolean,checks:number,successes:number,failures:number,responses?:number,responseTotal:number,lastSuccess?:string,lastFailure?:string,last?:Check,history:Check[]}
 type Incident={id:string,serviceId:string,service:string,category:string,openedAt:string,closedAt?:string,evidence:Check[],recovery?:Check,analysis?:{mode:string,observations:string,possibleCauses?:string[],recommendations:string[],missing:string[],references?:string[]}}
@@ -14,8 +16,29 @@ const planned=[
  ['GitHub',GitFork,'Repository and deployment information'],['Vercel',Triangle,'Hosting and deployment logs'],
  ['AWS',Cloud,'Cloud infrastructure'],['Prometheus',Activity,'Application metrics'],['Docker',Box,'Container health and logs']
 ] as const
+const resultLabel=(outcome:string)=>outcome==='dns_failure'?'DNS resolution failed':outcome==='blocked_destination'?'Security-blocked destination':outcome==='tls_failure'?'TLS connection failed':format(outcome)
+const checkExplanations:Record<string,string>={
+ dns_failure:'The monitoring machine could not resolve this hostname. Other networks may still be able to reach it.',
+ blocked_destination:'The monitor blocked a destination that does not meet public network safety requirements.',
+ timeout:'This monitor did not finish its check before the deadline.',
+ connection_refused:'The monitoring connection was refused before an HTTP response arrived.',
+ tls_failure:'The monitor could not establish a verified HTTPS connection.',
+ unexpected_status:'The endpoint responded with an HTTP status outside the configured range.',
+ healthy:'The endpoint responded within the configured status and timing limits.'
+}
+function CheckDiagnostics({check}:{check:Check}){
+ const d=check.diagnostics
+ return <div className="check-diagnostics">
+  <p>{checkExplanations[check.outcome]||'This result describes a check from the monitoring machine.'}</p>
+  {d&&<p className="muted">{[
+   d.phase&&'Phase '+d.phase,d.dnsMethod&&'DNS '+d.dnsMethod,d.dnsDurationMs!=null&&'DNS '+d.dnsDurationMs+' ms',
+   d.httpDurationMs!=null&&'HTTP '+d.httpDurationMs+' ms',d.systemDnsErrorCode&&'System DNS '+d.systemDnsErrorCode,
+   d.dnsErrorCode&&'DNS error '+d.dnsErrorCode,d.errorCode&&'Network '+d.errorCode
+  ].filter(item=>item!==false&&!!item).join(' · ')}</p>}
+ </div>
+}
 const displayStatus=(s:Service)=>s.paused?'Paused':s.checks===0?'Pending first check':
- s.last?.outcome==='healthy'?'Healthy':s.failures>=s.threshold?'Unavailable':'Degraded'
+ s.last?.outcome==='healthy'?'Healthy':s.failures>=s.threshold&&!['dns_failure','blocked_destination'].includes(s.last?.outcome||'')?'Unavailable to monitor':'Degraded'
 const percentage=(ok:number,total:number)=>total?(100*ok/total).toFixed(1)+'%':'—'
 const time=(value?:string)=>value?date(value):'—'
 const numberFields=[
@@ -26,12 +49,12 @@ const numberFields=[
 
 function CheckHistory({checks}:{checks:Check[]}){
  return checks.length?<div className="table-wrap"><table><thead><tr><th>Checked</th><th>Result</th><th>HTTP</th><th>Duration</th></tr></thead><tbody>
- {checks.map(check=><tr key={check.id}><td>{time(check.checkedAt)}</td><td>{format(check.outcome)}</td><td>{check.httpStatus??'—'}</td><td>{check.responseMs} ms</td></tr>)}
+ {checks.map(check=><tr key={check.id}><td>{time(check.checkedAt)}</td><td><details><summary>{resultLabel(check.outcome)}</summary><CheckDiagnostics check={check}/></details></td><td>{check.httpStatus??'—'}</td><td>{check.responseMs} ms</td></tr>)}
  </tbody></table></div>:<Empty title="No observations yet"/>
 }
 function Incidents({incidents}:{incidents:Incident[]}){
  return <Panel title="Monitoring incidents"><div className="panel-body">{!incidents.length&&<Empty title="No monitoring incidents"/>}
- {incidents.map(i=><details className="memory-record" key={i.id}><summary><span><strong>{i.service} · {format(i.category)}</strong><small>{i.id} · {time(i.openedAt)}</small></span><Badge value={i.closedAt?'resolved':'active'}/></summary>
+ {incidents.map(i=><details className="memory-record" key={i.id}><summary><span><strong>{i.service} · {resultLabel(i.category)}</strong><small>{i.id} · {time(i.openedAt)}</small></span><Badge value={i.closedAt?'resolved':'active'}/></summary>
   {i.closedAt&&<p>Recovery observed {time(i.closedAt)} · HTTP {i.recovery?.httpStatus??'—'}</p>}
   <a className="button secondary small" href={'/api/monitoring/incidents/'+i.id+'/report'} download>Download JSON report</a>
   <h3>External observations</h3><CheckHistory checks={i.evidence}/>
@@ -85,7 +108,7 @@ export function Monitoring({page,token,go,id}:{page:string,token:string,go:(path
   try{
    const result=await write('/'+service.id,{action})
    setRemove(undefined)
-   setNotice(action==='check'?'Check completed · '+format(result.outcome):'Service '+({pause:'paused',resume:'resumed',remove:'removed'}[action]||'updated'))
+   setNotice(action==='check'?'Check completed · '+resultLabel(result.outcome):'Service '+({pause:'paused',resume:'resumed',remove:'removed'}[action]||'updated'))
    if(action==='remove'&&id)go('Connected Services')
    await refresh()
   }catch(e){setNotice(e instanceof Error?e.message:'Request failed')}
@@ -98,7 +121,7 @@ export function Monitoring({page,token,go,id}:{page:string,token:string,go:(path
   setFormError('');setBusy(true)
   try{
    const result=await write(edit.id?'/'+edit.id:'',edit.id?{action:'edit',service:edit.values}:edit.values)
-   setNotice(edit.id?'Service settings saved':result.last?'Service registered · first check '+format(result.last.outcome):'Service registered · first check pending')
+   setNotice(edit.id?'Service settings saved':result.last?'Service registered · first check '+resultLabel(result.last.outcome):'Service registered · first check pending')
    setEdit(undefined);await refresh()
   }catch(e){setFormError(e instanceof Error?e.message:'Request failed')}
   finally{mutation.current=false;setBusy(false)}
@@ -114,7 +137,7 @@ export function Monitoring({page,token,go,id}:{page:string,token:string,go:(path
  const timed=services.reduce((sum,s)=>sum+(s.responses||0),0)
  const metrics=[
   ['Connected services',services.length],['Healthy',services.filter(s=>displayStatus(s)==='Healthy').length],
-  ['Unavailable',services.filter(s=>displayStatus(s)==='Unavailable').length],['Degraded',services.filter(s=>displayStatus(s)==='Degraded').length],
+  ['Unavailable to monitor',services.filter(s=>displayStatus(s)==='Unavailable to monitor').length],['Degraded',services.filter(s=>displayStatus(s)==='Degraded').length],
   ['Active incidents',incidents.filter(i=>!i.closedAt).length],['Average response',timed?Math.round(services.reduce((sum,s)=>sum+s.responseTotal,0)/timed)+' ms':'—'],
   ['Observed uptime',percentage(successful,checked)]
  ]
@@ -133,6 +156,7 @@ export function Monitoring({page,token,go,id}:{page:string,token:string,go:(path
    <div className="facts">{[['Status',displayStatus(selected)],['Observed uptime',percentage(selected.successes,selected.checks)],
     ['Consecutive failures',selected.failures],['Last success',time(selected.lastSuccess)],['Last failure',time(selected.lastFailure)],
     ['Latest check',time(selected.last?.checkedAt)]].map(([name,value])=><div key={name}><small>{name}</small><strong>{value}</strong></div>)}</div>
+   {selected.last&&<CheckDiagnostics check={selected.last}/>}
    <div className="actions">
     <button className="button primary" disabled={busy||selected.checking} onClick={()=>void act(selected,'check')}>Run health check</button>
     <button className="button secondary" disabled={busy||selected.checking} onClick={()=>void act(selected,selected.paused?'resume':'pause')}>{selected.paused?'Resume':'Pause'}</button>

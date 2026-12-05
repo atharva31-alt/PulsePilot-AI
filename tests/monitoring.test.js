@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync} from 'node:fs';
+import {EventEmitter} from 'node:events';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
-import {checkWebsite,monitorUrl,publicAddress} from '../server/monitor-http.js';
+import {checkWebsite,createMonitorResolver,monitorUrl,publicAddress,requestHeaders} from '../server/monitor-http.js';
 import {createMonitoring} from '../server/monitoring.js';
 import {assembleContext,compactionEvidence} from '../server/context.js';
 import {liveDiagnosis} from '../server/live-diagnosis.js';
@@ -103,4 +104,116 @@ test('live diagnosis supplies only external observations and discards invented e
  const result=await reason({evidence:[{id:'check-1',outcome:'dns_failure'}],other:'synthetic logs'},new AbortController().signal);
  assert.equal(result.reason,'invalid_evidence');
  assert.ok(result.missing.includes('Internal logs'));
+});
+
+const dnsError=code=>Object.assign(new Error('private resolver message'),{code});
+
+test('system DNS handles a network with direct DNS refusal and single-family public results',async()=>{
+ for(const address of ['93.184.216.34','2606:4700:4700::1111']){
+  let directCalls=0;
+  const resolve=createMonitorResolver({
+   system:async(host,options)=>{
+    assert.equal(host,'www.example.com');
+    assert.equal(options.all,true);
+    return [{address}];
+   },
+   direct:async()=>{directCalls++;throw dnsError('ECONNREFUSED');}
+  });
+  const observed=await checkWebsite(config,{resolve,request:async(_url,pinned)=>{
+   assert.equal(pinned,address);
+   return {status:200};
+  }});
+  assert.equal(directCalls,0);
+  assert.equal(observed.outcome,'healthy');
+  assert.equal(observed.httpStatus,200);
+  assert.equal(observed.diagnostics.dnsMethod,'system');
+ }
+});
+
+test('transient system failure allows one configured fallback and reports both failures safely',async()=>{
+ let directCalls=0;
+ const make=direct=>createMonitorResolver({system:async()=>{throw dnsError('EAI_AGAIN');},direct});
+ const worked=await checkWebsite(config,{resolve:make(async()=>{directCalls++;return ['93.184.216.34'];}),request:async()=>ok});
+ assert.equal(worked.outcome,'healthy');
+ assert.equal(worked.diagnostics.dnsMethod,'configured DNS fallback');
+ assert.equal(worked.diagnostics.systemDnsErrorCode,'EAI_AGAIN');
+ const failed=await checkWebsite(config,{resolve:make(async()=>{directCalls++;throw dnsError('ECONNREFUSED');}),request:async()=>assert.fail('must not connect')});
+ assert.equal(directCalls,2);
+ assert.equal(failed.outcome,'dns_failure');
+ assert.equal(failed.diagnostics.dnsErrorCode,'ECONNREFUSED');
+ assert.doesNotMatch(JSON.stringify(failed),/private resolver message/);
+});
+
+test('missing system records fail closed without attempting configured DNS',async()=>{
+ const resolve=createMonitorResolver({system:async()=>{throw dnsError('ENOTFOUND');},direct:async()=>assert.fail('unexpected fallback')});
+ const result=await checkWebsite(config,{resolve,request:async()=>assert.fail('unexpected request')});
+ assert.equal(result.outcome,'dns_failure');
+ assert.equal(result.diagnostics.dnsErrorCode,'ENOTFOUND');
+});
+
+test('both resolver paths reject private and mixed answers without connecting',async()=>{
+ for(const addresses of [['10.0.0.8'],['93.184.216.34','::ffff:127.0.0.1']]){
+  for(const fallback of [false,true]){
+   const resolve=createMonitorResolver({system:async()=>{
+    if(fallback)throw dnsError('EAI_AGAIN');
+    return addresses.map(address=>({address}));
+   },direct:async()=>addresses});
+   const result=await checkWebsite(config,{resolve,request:async()=>assert.fail('unexpected request')});
+   assert.equal(result.outcome,'blocked_destination');
+  }
+ }
+});
+
+test('DNS timeout and cancellation ignore late system results and bound abandoned lookups',async()=>{
+ let release;
+ let connections=0;
+ let calls=0;
+ const options={resolve:createMonitorResolver({
+  system:()=>{calls++;return new Promise(resolve=>{release=resolve;});},
+  direct:async()=>assert.fail('unexpected fallback')
+ }),request:async()=>{connections++;return ok;}};
+ const hold=setTimeout(()=>{},1000);
+ try{
+  const timed=await checkWebsite({...config,timeoutMs:25},options);
+  assert.equal(timed.outcome,'timeout');
+  assert.equal(timed.diagnostics.phase,'dns');
+  assert.equal(timed.diagnostics.dnsErrorCode,'ETIMEOUT');
+  const stillPending=await checkWebsite(config,options);
+  assert.equal(stillPending.diagnostics.dnsErrorCode,'DNS_BUSY');
+  assert.equal(calls,1);
+  release([{address:'93.184.216.34'}]);
+  await delay(1);
+  const controller=new AbortController();
+  const pending=checkWebsite(config,{...options,signal:controller.signal});
+  await delay(1);
+  controller.abort();
+  assert.equal((await pending).outcome,'cancelled');
+  release([{address:'93.184.216.34'}]);
+  await delay(1);
+  assert.equal(connections,0);
+ }finally{clearTimeout(hold);}
+});
+
+test('HTTPS keeps the original hostname and certificate verification while lookup returns only the pinned IP',async()=>{
+ const options={request:(url,address,signal)=>requestHeaders(url,address,signal,{
+  get(target,requestOptions){
+   assert.equal(target.hostname,'www.example.com');
+   assert.equal(requestOptions.rejectUnauthorized,true);
+   assert.equal(requestOptions.agent,false);
+   requestOptions.lookup('www.example.com',{},(error,pin,family)=>{
+    assert.equal(error,null);
+    assert.equal(pin,'93.184.216.34');
+    assert.equal(family,4);
+   });
+   const request=new EventEmitter();
+   queueMicrotask(()=>request.emit('error',dnsError('ERR_TLS_CERT_ALTNAME_INVALID')));
+   return request;
+  }
+ }),resolve:lookup};
+ const observed=await checkWebsite(config,options);
+ assert.equal(observed.outcome,'tls_failure');
+ assert.equal(observed.diagnostics.errorCode,'ERR_TLS_CERT_ALTNAME_INVALID');
+ const refused=await checkWebsite(config,{resolve:lookup,request:async()=>{throw dnsError('ECONNREFUSED');}});
+ assert.equal(refused.outcome,'connection_refused');
+ assert.equal(refused.httpStatus,null);
 });

@@ -4,6 +4,7 @@ const possibilities={
  dns_failure:'DNS resolution may be failing for the monitored hostname.',
  tls_failure:'The certificate or HTTPS configuration may need attention.',
  timeout:'The site or network path may be slow or unreachable.',
+ connection_refused:'The monitored destination may be refusing connections from this network.',
  connection_failure:'Hosting or the network path may be unavailable.',
  http_server_error:'The hosting platform or application may be returning server errors.',
  unexpected_status:'The endpoint behavior or expected status range may have changed.',
