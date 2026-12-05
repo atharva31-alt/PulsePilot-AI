@@ -115,7 +115,15 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=
   try{
    if(!run||budget.timeoutMs<500)throw Object.assign(Error('Reasoning budget exhausted'),{code:'time_budget'});
    event(i,`TrueForge · ${stage} · ${(budget.timeoutMs/1000).toFixed(1)} s timeout`);
-   response=await reason(stage,context,{signal:run.signal,timeoutMs:budget.timeoutMs});
+   response=await reason(stage,context,{signal:run.signal,timeoutMs:budget.timeoutMs,
+    onDelegation:stage==='assess'&&budgetOptions?.nativeSubagents?child=>{
+     if(state.get(i.id)!==i)return;
+     (i.investigation.delegations??=[]);
+     const children=i.investigation.delegations;
+     const index=children.findIndex(item=>item.threadId===child.threadId);
+     if(index<0)children.push(child);else children[index]=child;
+     event(i,`TrueForge · ${child.name} · ${child.status}`);
+    }:undefined});
    if(state.get(i.id)!==i)throw Error('Incident reset');
    Object.assign(trace,response.diagnostics,{status:'completed'});
   }catch(error){
@@ -281,6 +289,7 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=
    if(!error.code)throw error;
    i.investigation.mode=i.investigation.decisions.length?'hybrid':'fallback';
    i.investigation.fallbackReason=error.code;
+   if(budgetOptions?.nativeSubagents)i.investigation.delegationFallback=error.code;
    event(i,`${i.investigation.mode==='hybrid'?'Deterministic continuation':'Deterministic fallback'} · ${error.code}`,'warning');
    await investigateLocally(i,true);
   }
@@ -456,7 +465,7 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=
    return {name,status:incident&&incident.status!=='resolved'?(incident.severity==='CRITICAL'?'Critical':'Degraded'):'Operational',metrics:incident?.current||baseline,uptime:100*(1-downtime/windowMs)};
   });
   const nativeApprovalStatus=!native?'disabled':incidents.some(i=>i.audit.some(a=>a.source==='native'&&a.action==='approve'&&a.decisionId&&a.receiptAt))?'verified':'unverified';
-  return {incidents,services:health,nativeApprovalStatus,memory:memory(),modelEnabled:!!narrate,trueForgeInvestigationEnabled:!!reason,latest:latest?.id,scenarios:scenarios.map(({id,title,service,severity})=>({id,title,service,severity})),baseline};
+  return {incidents,services:health,nativeApprovalStatus,nativeSubagentsStatus:!budgetOptions?.nativeSubagents?'disabled':incidents.some(i=>i.investigation?.delegations?.some(child=>child.status==='completed'))?'verified':'unverified',memory:memory(),modelEnabled:!!narrate,trueForgeInvestigationEnabled:!!reason,latest:latest?.id,scenarios:scenarios.map(({id,title,service,severity})=>({id,title,service,severity})),baseline};
  }
  function reset(){
   for(const timer of timers.values())clearTimeout(timer);

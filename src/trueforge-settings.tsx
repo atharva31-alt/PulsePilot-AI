@@ -46,7 +46,7 @@ export function TrueForgeRuntime({token,investigationEnabled,nativeEnabled}:{tok
  },[request])
 
  const renderStatus=(status:RuntimeStatus)=>(
-  <div className="record">
+  <div className="record runtime-status">
    <div>
     <strong className={status.state==='reachable'||status.state==='verified'||status.state==='authenticated'?'green':status.state==='disabled'?'muted':'amber'}>
      {labels[status.state]||'Unknown status'}
@@ -61,7 +61,7 @@ export function TrueForgeRuntime({token,investigationEnabled,nativeEnabled}:{tok
  )
  return <section className="panel-body" aria-label="TrueForge runtime">
   <h3>Runtime connection</h3>
-  <div className="settings" role="status" aria-live="polite">
+  <div className="runtime-statuses" role="status" aria-live="polite">
    {busy==='check'?<p className="muted">Checking runtime…</p>:connection&&renderStatus(connection)}
    {busy==='test'?<p className="muted">Running the test agent…</p>:invocation&&renderStatus(invocation)}
    {busy==='connector'?<p className="muted">Checking MCP credentials…</p>:connector&&renderStatus(connector)}

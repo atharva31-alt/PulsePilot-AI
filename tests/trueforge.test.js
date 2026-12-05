@@ -279,3 +279,30 @@ test('configured limits account for observed persisted model iterations',async t
  assert.equal((await reason()).diagnostics.observedIterations,1);
  assert.equal((await reason()).state,'timeout');
 });
+
+test('native turn cancellation retains the observed child and releases no unverified finding',async t=>{
+ const payload=JSON.stringify({task:'Analyze logs',logs:[{id:'LOG-03'}]});
+ const eventList={
+  data:[
+   {type:'model.message',thread_id:'main',tool_calls:[{id:'call',tool_info:{type:'truefoundry-system',name:'create_sub_agent'},function:{arguments:JSON.stringify({name:'Log Detective',input:payload})}}]},
+   {type:'thread.created',id:'created',thread_id:'child',title:'Log Detective',created_at:'2026-01-01T00:00:00Z',parent:{thread_id:'main',tool_call_id:'call'}}
+  ],pagination:{}
+ };
+ const {adapter,requests}=await fixture(t,{responses:{
+  [polling]:{data:response('running')},[polling+'/events?limit=100']:{data:eventList}
+ }});
+ const statuses=[];
+ const result=await adapter.reason({...reasoning,timeoutMs:500,signal:new AbortController().signal,delegation:{payload},onDelegation:child=>statuses.push(child)});
+ assert.equal(result.state,'timeout');
+ assert.equal(result.diagnostics.cancelRequest,'accepted');
+ assert.deepEqual(statuses.map(child=>child.status),['running','failed']);
+ assert.ok(!statuses.at(-1).finding);
+ assert.equal(requests[1].body.agent.spec.config.dynamic_sub_agents.enabled,true);
+});
+
+test('native delegation fails before session creation if the configured quota cannot cover both threads',async t=>{
+ const {adapter,requests}=await fixture(t,{env:{TRUEFORGE_MODEL_RPM_LIMITS:JSON.stringify({[model]:5})}});
+ const result=await adapter.reason({...reasoning,signal:new AbortController().signal,delegation:{payload:'{}'}});
+ assert.equal(result.state,'rate_limited');
+ assert.ok(!requests.some(request=>request.action==='POST /api/v1/sessions'));
+});

@@ -29,7 +29,7 @@ const stageTimeouts=Object.fromEntries(['plan','assess','conclude','report'].fla
  return reasoning&&value?[[stage,timeoutSetting.parse(value)]]:[];
 }));
 const engine=createEngine(database,650,localNarrator(process.env.OLLAMA_MODEL),reasoning,{
- callMs,stageTimeouts,modelPlanning:process.env.TRUEFORGE_MODEL_PLANNING==='true'
+ callMs,stageTimeouts,nativeSubagents:!!reasoning&&process.env.TRUEFORGE_NATIVE_SUBAGENTS==='true',modelPlanning:process.env.TRUEFORGE_MODEL_PLANNING==='true'
 },native);
 const app=express();
 const token=randomUUID();
@@ -89,6 +89,11 @@ app.get('/api/incidents/:id/report/:format',(req,res)=>{
   const usage=call.usage;
   return `${call.stage}: ${call.status} · ${attempts||call.model||'No model selected'}${call.fallbackReason?' · fallback: '+call.fallbackReason:''}${usage?' · tokens in/out/thinking: '+[usage.total_input_tokens,usage.total_output_tokens,usage.total_reasoning_tokens].map(n=>n??'–').join('/') :''}`;
  }).join('\n'));
+ const delegation=report.investigation?.delegations||[];
+ if(delegation.length)section('Native delegation',delegation.map(child=>`${child.name} · ${child.status} · ${child.durationMs??'–'} ms
+Thread ${child.threadId} (parent ${child.parentThreadId})
+${child.finding?.summary||child.failure||''} ${child.finding?.references.join(', ')||''}`).join('\n'));
+ if(report.investigation?.delegationFallback)section('Delegation fallback',report.investigation.delegationFallback);
  section('Execution mode',({ai_driven:'AI-driven investigation',hybrid:'Hybrid · AI and deterministic stages',deterministic:'Deterministic investigation'})[mode]);
  if(report.investigation?.fallbackReason)section('Investigation continuation',report.investigation.fallbackReason.replaceAll('_',' '));
  section('Executive summary',report.summary);

@@ -1,5 +1,6 @@
 import {setTimeout as delay} from 'node:timers/promises';
 import {z} from 'zod';
+import {inspectDelegation} from './native-delegation.js';
 import {createModelScheduler} from './model-scheduler.js';
 
 const marker='PULSEPILOT_TRUEFORGE_OK';
@@ -46,6 +47,7 @@ const failureMessages={
  protocol_error:'The runtime response did not match the supported TrueForge API.',
  mcp_unauthorized:'The MCP connector was denied by the bridge.',
  mcp_unreachable:'TrueForge could not reach the MCP bridge.',
+ delegation_failed:'Native child evidence was incomplete or invalid.',
  overloaded:'TrueForge or its model provider is temporarily overloaded.',
  transient_connection:'The model provider connection failed.',
  iteration_limit:'TrueForge exhausted the bounded model iteration allowance.',
@@ -179,10 +181,30 @@ export function createTrueForgeAdapter(env=process.env,{pollMs=500}={}){
   let sessionPath;
   let turnStartedAt;
   let terminal=false;
-  let status,permit,observed;
+  let status,permit,observed,child;
+  const delegation=reasoning?.delegation;
+  async function refreshChild(){
+   const {data,pagination}=await request(sessionPath+'/turns/'+encodeURIComponent(diagnostics.turnId)+'/events?limit=100',z.object({
+    data:z.array(z.object({type:z.string()}).passthrough()),pagination:z.object({next_page_token:z.string().nullish()})
+   }),signal);
+   if(pagination.next_page_token)throw new RuntimeFailure('protocol_error');
+   observed=data.filter(event=>event.type==='model.message').length||undefined;
+   if(!data.some(event=>event.type==='thread.created'))return;
+   let latest;
+   try{latest=inspectDelegation(data,delegation);}
+   catch{diagnostics.delegationFailure='unverified_runtime_evidence';throw new RuntimeFailure('delegation_failed');}
+   if(JSON.stringify(latest)!==JSON.stringify(child)){
+    child=latest;
+    reasoning.onDelegation?.({...child,sessionId:diagnostics.sessionId,turnId:diagnostics.turnId,model});
+   }
+   if(latest.status==='failed'){
+    diagnostics.delegationFailure=latest.failure;
+    throw new RuntimeFailure('delegation_failed');
+   }
+  }
   const queuedAt=performance.now();
   try{
-   permit=await scheduler.reserve(model,iterations,signal);
+   permit=await scheduler.reserve(model,iterations*(delegation?2:1),signal);
    diagnostics.schedulerWaitMs=permit.waitMs;
    const nativeGemini=reasoning&&model.startsWith('google-gemini/');
    const thinkingLevel=nativeGemini?config.geminiThinkingLevel:undefined;
@@ -202,7 +224,7 @@ export function createTrueForgeAdapter(env=process.env,{pollMs=500}={}){
      instructions:reasoning?.instructions||'This is a connectivity test. Return the requested text exactly.',
      ...(reasoning?{response_format:responseFormat}:{}),
      config:{
-      sandbox:{enabled:false},web_search:{enabled:false},dynamic_sub_agents:{enabled:false},
+      sandbox:{enabled:false},web_search:{enabled:false},dynamic_sub_agents:{enabled:!!delegation},
       ask_user_questions:{enabled:false},generative_ui:{enabled:false},iteration_limit:iterations
      },
      mcp_servers:[],skills:[]
@@ -227,13 +249,18 @@ export function createTrueForgeAdapter(env=process.env,{pollMs=500}={}){
     await delay(pollMs,undefined,{signal});
     ({data:current}=await request(sessionPath+'/turns/'+encodeURIComponent(turnId),turn,signal));
     if(current.id!==turnId)throw new RuntimeFailure('protocol_error');
+    if(delegation&&current.state.status==='running')await refreshChild();
    }
    if(current.session_id!==sessionId)throw new RuntimeFailure('protocol_error');
    terminal=current.state.status!=='paused';
    const state=current.state;
    diagnostics.phase='turn result';
    if(state.metrics)diagnostics.usage=state.metrics;
-   if(permit.metered&&terminal&&!signal.aborted){
+   if(delegation&&state.status==='done'){
+    await refreshChild();
+    if(child?.status!=='completed')throw new RuntimeFailure('delegation_failed');
+   }
+   if(!delegation&&permit.metered&&terminal&&!signal.aborted){
     try{
      const {data,pagination}=await request(sessionPath+'/turns/'+encodeURIComponent(turnId)+'/events?limit=100',z.object({
       data:z.array(z.object({type:z.string()})),pagination:z.object({next_page_token:z.string().nullish()})
@@ -262,7 +289,7 @@ export function createTrueForgeAdapter(env=process.env,{pollMs=500}={}){
    status=reasoning?{state:'completed',model,sessionId,turnId,content}:result('verified',{message:'The test agent completed a TrueForge turn and returned the expected response.',model,sessionId,turnId});
   }catch(error){
    if(!permit)diagnostics.schedulerWaitMs=Math.round(performance.now()-queuedAt);
-   diagnostics.safeRetry=terminal||turnStartedAt==null;
+   diagnostics.safeRetry=delegation?turnStartedAt==null:terminal||turnStartedAt==null;
    status=reasoning?.signal.aborted?result('cancelled',{message:failureMessages.cancelled}):
     error?.code==='rate_limited'&&!(error instanceof RuntimeFailure)?errorResult(new RuntimeFailure('rate_limited')):
     errorResult(error,signal);
@@ -271,7 +298,7 @@ export function createTrueForgeAdapter(env=process.env,{pollMs=500}={}){
     scheduler.cool(model,status.retryAfterSeconds*1000);
    }
   }finally{
-   permit?.settle(turnStartedAt==null||[429,503].includes(status.httpStatus)&&diagnostics.phase==='turn creation'?0:observed);
+   permit?.settle(turnStartedAt==null||[429,503].includes(status.httpStatus)&&diagnostics.phase==='turn creation'?0:delegation&&status.state!=='completed'?undefined:observed);
    if(turnStartedAt!=null)diagnostics.turnElapsedMs=Math.round(performance.now()-turnStartedAt);
    if(!terminal&&sessionPath&&turnStartedAt!=null){
     diagnostics.cancelTrigger=reasoning?.signal.aborted?'incident aborted':timeout.aborted?'client deadline':status.state;
@@ -280,6 +307,10 @@ export function createTrueForgeAdapter(env=process.env,{pollMs=500}={}){
      diagnostics.cancelRequest='accepted';
     }catch{diagnostics.cancelRequest='unconfirmed';}
    }
+  }
+  if(delegation){
+   if(status.state!=='completed'&&child?.status==='running')reasoning.onDelegation?.({...child,status:'failed',failure:status.state,sessionId:diagnostics.sessionId,turnId:diagnostics.turnId,model});
+   diagnostics.observedIterations=observed;
   }
   return {...status,diagnostics};
  }

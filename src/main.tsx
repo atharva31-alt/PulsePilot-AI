@@ -53,6 +53,27 @@ function App(){
  const [seen,setSeen]=useState(0)
  const [retry,setRetry]=useState(0)
  const reduced=useReducedMotion()
+ useEffect(()=>{
+  if(!mobile)return
+  const opener=document.activeElement as HTMLElement
+  const previous=document.body.style.overflow
+  document.body.style.overflow='hidden'
+  const drawer=document.querySelector<HTMLElement>('.sidebar')
+  drawer?.querySelector<HTMLElement>('.drawer-close')?.focus()
+  const key=(e:KeyboardEvent)=>{
+   if(e.key==='Escape'){e.preventDefault();setMobile(false)}
+   if(e.key!=='Tab'||!drawer)return
+   const buttons=[...drawer.querySelectorAll<HTMLElement>('button')].filter(el=>el.offsetParent!==null)
+   const first=buttons[0],last=buttons.at(-1)
+   if(e.shiftKey&&document.activeElement===first){e.preventDefault();last?.focus()}
+   else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first?.focus()}
+  }
+  const wide=matchMedia('(min-width: 801px)')
+  const closeWide=()=>{if(wide.matches)setMobile(false)}
+  wide.addEventListener('change',closeWide)
+  window.addEventListener('keydown',key)
+  return ()=>{document.body.style.overflow=previous;wide.removeEventListener('change',closeWide);window.removeEventListener('keydown',key);opener?.focus()}
+ },[mobile])
  useEffect(()=>{const onHash=()=>setRoute(readHash());window.addEventListener('hashchange',onHash);return ()=>window.removeEventListener('hashchange',onHash)},[])
  useEffect(()=>{document.documentElement.dataset.theme=theme;localStorage.setItem('pulse-theme',theme)},[theme])
  useEffect(()=>{localStorage.setItem('pulse-preferences',JSON.stringify(preferences))},[preferences])
@@ -120,19 +141,19 @@ function App(){
    case 'Sandbox':content=<><div className="view-toolbar">{pick(state.incidents,selected?.id)}</div><Sandbox incident={selected}/></>;break
    case 'Incident Memory':content=<MemoryScreen key={route} state={state} initial={args.get('search')||''}/>;break
    case 'Reports':content=<><div className="view-toolbar">{pick(state.incidents.filter(i=>i.report),report?.id)}</div><Reports incident={report}/></>;break
-   case 'Settings':content=<Settings token={token} nativeApprovalStatus={state.nativeApprovalStatus} investigationEnabled={!!state.trueForgeInvestigationEnabled} preferences={preferences} setPreferences={setPreferences} theme={theme} toggleTheme={toggleTheme} reset={()=>setPopover('reset')} guide={()=>setPopover('guide')}/>;break
+   case 'Settings':content=<Settings token={token} nativeApprovalStatus={state.nativeApprovalStatus} nativeSubagentsStatus={state.nativeSubagentsStatus} investigationEnabled={!!state.trueForgeInvestigationEnabled} preferences={preferences} setPreferences={setPreferences} theme={theme} toggleTheme={toggleTheme} reset={()=>setPopover('reset')} guide={()=>setPopover('guide')}/>;break
    default:content=<Overview state={state} go={go} open={open}/>
   }
  }
  return <div className={'app-shell '+(collapsed?'sidebar-collapsed':'')+(mobile?' sidebar-open':'')}>
   {mobile&&<button aria-label="Close navigation" className="nav-scrim" onClick={()=>setMobile(false)}/>}
-  <aside className="sidebar" aria-label="Primary">
+  <aside className="sidebar" aria-label="Primary" role={mobile?'dialog':undefined} aria-modal={mobile||undefined}><button className="icon-button drawer-close" aria-label="Close navigation drawer" onClick={()=>setMobile(false)}>×</button>
    <button className="brand" onClick={()=>go('Overview')} title="PulsePilot AI overview"><Logo/><span><strong>PulsePilot<span> AI</span></strong><small>INCIDENT RESPONSE</small></span></button>
    <div className="workspace"><div className="workspace-icon"><Terminal size={16}/></div><div><strong>Operations console</strong><small>Incident Response Workspace</small></div><ChevronDown size={14} className="muted"/></div>
    <nav className="navigation" aria-label="Main navigation"><div className="nav-label">WORKSPACE</div>{pages.map(([name,Icon],i)=><div key={name}>{i===6&&<div className="nav-label second-label">KNOWLEDGE & SYSTEM</div>}<button title={name} className={navName===name?'active':''} aria-current={navName===name?'page':undefined} onClick={()=>go(name)}><Icon size={17}/><span>{name}</span>{name==='Approval Center'&&pending>0&&<b>{pending}</b>}</button></div>)}</nav>
-   <div className="sidebar-bottom"><button className="sim-card" onClick={()=>setPopover('guide')} title="Simulation mode"><span className="sim-icon"><FlaskConical size={16}/></span><span><strong>Simulation mode</strong><small>Synthetic environment</small></span><ChevronRight size={14}/></button><button className="collapse" onClick={()=>setCollapsed(!collapsed)} title={collapsed?'Expand sidebar':'Collapse sidebar'}><PanelLeftClose size={16}/><span>Collapse sidebar</span></button></div>
+   <div className="sidebar-bottom"><button className="sim-card" onClick={()=>{setMobile(false);setPopover('guide')}} title="Simulation mode"><span className="sim-icon"><FlaskConical size={16}/></span><span><strong>Simulation mode</strong><small>Synthetic environment</small></span><ChevronRight size={14}/></button><button className="collapse" onClick={()=>setCollapsed(!collapsed)} title={collapsed?'Expand sidebar':'Collapse sidebar'}><PanelLeftClose size={16}/><span>Collapse sidebar</span></button></div>
   </aside>
-  <div className="workspace-body">
+  <div className="workspace-body" inert={mobile}>
    <header className="topbar"><div className="breadcrumbs"><button className="icon-button mobile-menu" aria-label="Open navigation" onClick={()=>setMobile(true)}><Menu size={22}/></button><span className="breadcrumb-root">Workspace</span><ChevronRight size={14}/><strong>{path==='incident'?'Incident detail':page[0]}</strong></div>
     <div className="top-actions"><button className="command" onClick={()=>{setQuery('');setPopover('command')}} aria-label="Open command palette"><Search size={16}/><span>Search anything…</span><kbd><Command size={11}/> K</kbd></button><span className="top-divider"/><button className="icon-button bell" aria-label="Notifications" onClick={()=>{setPopover('notifications');setSeen(events.length)}}><Bell size={19}/>{events.length>seen&&<i/>}</button><button className="icon-button" aria-label="Toggle color theme" onClick={toggleTheme}>{theme==='dark'?<Sun size={19}/>:<Moon size={19}/>}</button><button className="avatar" title="Operator" aria-label="Operator demo guide" onClick={()=>setPopover('guide')}>OP</button></div>
    </header>
