@@ -274,3 +274,17 @@ test('explicit planning ceiling still reserves assessment and reporting time',()
  assert.equal(reasoningBudget('plan',0,options).timeoutMs,60000);
  assert.equal(reasoningBudget('plan',20000,options).timeoutMs,41000);
 });
+
+test('report accepts a JSON fence and rejects unobserved references',async()=>{
+ const context={evidenceIds:['LOG-03']};
+ let references=['LOG-03'];
+ const investigate=createInvestigation({async reason(){
+  const json=JSON.stringify({summary:'Recovery verified.',remainingRisks:'Watch for recurrence.',references});
+  const fence=String.fromCharCode(96).repeat(3);
+  return {state:'completed',content:[fence+'json',json,fence].join('\n')};
+ }});
+ assert.deepEqual((await investigate('report',context,{})).output.references,['LOG-03']);
+ references=['FAKE-01'];
+ await assert.rejects(investigate('report',context,{}),error=>
+  error.code==='invalid_model_output'&&error.diagnostics.phase==='output validation');
+});

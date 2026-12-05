@@ -301,8 +301,15 @@ test('native turn cancellation retains the observed child and releases no unveri
 });
 
 test('native delegation fails before session creation if the configured quota cannot cover both threads',async t=>{
- const {adapter,requests}=await fixture(t,{env:{TRUEFORGE_MODEL_RPM_LIMITS:JSON.stringify({[model]:5})}});
+ const {adapter,requests}=await fixture(t,{env:{TRUEFORGE_MODEL_RPM_LIMITS:JSON.stringify({[model]:3})}});
  const result=await adapter.reason({...reasoning,signal:new AbortController().signal,delegation:{payload:'{}'}});
  assert.equal(result.state,'rate_limited');
  assert.ok(!requests.some(request=>request.action==='POST /api/v1/sessions'));
+});
+
+test('a five-RPM cap bounds native delegation to two iterations per thread',async t=>{
+ const {adapter,requests}=await fixture(t,{env:{TRUEFORGE_MODEL_RPM_LIMITS:JSON.stringify({[model]:5})}});
+ await adapter.reason({...reasoning,signal:new AbortController().signal,delegation:{payload:'{}'}});
+ const session=requests.find(request=>request.action==='POST /api/v1/sessions');
+ assert.equal(session.body.agent.spec.config.iteration_limit,2);
 });

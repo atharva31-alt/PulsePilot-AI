@@ -27,7 +27,7 @@ const guidance={
  plan:'Choose 1–3 relevant reads. An empty search query lists indexed logs. Do not diagnose yet.',
  assess:'Use follow_up only to obtain missing or contradictory evidence. Never request a fallback log read just to repeat indexed logs. Otherwise assess. '+assessmentRules,
  conclude:'Give a one-sentence conclusion. Cite the changed setting and independent evidence before choosing a strategy. Use null strategy if evidence is insufficient or contradictory.',
- report:'Summarize outcome and remaining risks from supplied facts, citing supplied IDs. Distinguish proposed from executed actions.'
+ report:'Return exactly three keys: summary, remainingRisks, references. Use at most 520 characters for summary and 320 for remainingRisks. Copy up to ten IDs verbatim from context.evidenceIds, or return [] if no IDs apply. Distinguish proposed from executed actions.'
 };
 const planShape='{summary:string,tools:[{name:available tool,reason:string,query:string only for search_logs}]}';
 const findingShape='{summary:string,status:probable|insufficient|contradictory,supporting:[ID],contradicting:[ID],limitations:[string],alternative:null|{cause:string,reference:ID},strategy:null|direct|staged|snapshot}';
@@ -93,8 +93,11 @@ export function createInvestigation(runtime){
   let parsed;
   try{
    if(response.content.length>8000)throw Error();
-   parsed=schema.parse(JSON.parse(response.content));
-  }catch{throw new InvestigationFailure('invalid_model_output',response.diagnostics);}
+   const content=response.content.trim();
+   // Some providers wrap a JSON object in a single Markdown code fence.
+   const fenced=stage==='report'&&/^```(?:json)?[ \t]*\r?\n([\s\S]+?)\r?\n```$/i.exec(content);
+   parsed=schema.parse(JSON.parse(fenced?fenced[1]:content));
+  }catch{throw new InvestigationFailure('invalid_model_output',{...response.diagnostics,phase:'response syntax or schema'});}
   if(stage==='conclude'||parsed.type==='assessment'){
    const {strategy,alternative,...fields}=parsed;
    parsed={type:'assessment',...fields,

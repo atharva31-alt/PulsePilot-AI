@@ -43,7 +43,7 @@ export function Chart({metrics,baseline,incident,metric='requests',secondary=fal
   const last=index===all.length-1
   return {time,value:Number((last?metrics[metric]:value).toFixed(2)),error:Number((last?metrics.error:error).toFixed(2)),baseline:baseline[metric],incident:incident?.evidence.metrics.incident[metric]}
  })
- const stroke=metric==='error'?'#f2ae66':'#bdea76'
+ const stroke=metric==='error'?'var(--chart-error-primary)':'var(--chart-primary)'
  return <div className={'chart '+(compact?'chart-compact':'')}><ResponsiveContainer width="100%" height="100%"><AreaChart data={points} margin={{top:12,right:secondary?1:12,left:0,bottom:2}}>
   <defs><linearGradient id={id} x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor={stroke} stopOpacity={.27}/><stop offset="100%" stopColor={stroke} stopOpacity={.015}/></linearGradient></defs>
   <CartesianGrid stroke="var(--grid)" strokeDasharray="3 4" vertical={false}/>
@@ -51,12 +51,12 @@ export function Chart({metrics,baseline,incident,metric='requests',secondary=fal
   <YAxis yAxisId="primary" width={43} tick={{fill:'var(--muted)',fontSize:11}} tickLine={false} axisLine={false} tickFormatter={n=>n>=1000?(n/1000).toFixed(1)+'k':String(n)} />
   {secondary&&<YAxis yAxisId="secondary" orientation="right" width={36} tick={{fill:'var(--muted)',fontSize:11}} tickLine={false} axisLine={false} tickFormatter={n=>n+'%'} domain={[0,Math.max(1.2,metrics.error*1.22)]}/>}
   <Tooltip labelFormatter={value=>clock(new Date(Number(value)).toISOString())} contentStyle={{background:'var(--raised)',border:'1px solid var(--border)',borderRadius:9,color:'var(--text)',fontSize:12}} labelStyle={{color:'var(--muted)'}} formatter={(n,name)=>[metricValue(name==='Error rate'?'error':metric,Number(n)),name]}/>
-  {compare&&deployment>=start&&deployment<=end&&<ReferenceLine yAxisId="primary" x={deployment} stroke="#7a9ff5" strokeDasharray="4 4" label={{value:'Deploy',position:'insideTopLeft',fill:'var(--muted)',fontSize:10}}/>}
-  {compare&&alert>=start&&alert<=end&&<ReferenceLine yAxisId="primary" x={alert} stroke="#ec8276" strokeDasharray="4 4"/>}
+  {compare&&deployment>=start&&deployment<=end&&<ReferenceLine yAxisId="primary" x={deployment} stroke="var(--chart-baseline)" strokeDasharray="4 4" label={{value:'Deploy',position:'insideTopLeft',fill:'var(--muted)',fontSize:10}}/>}
+  {compare&&alert>=start&&alert<=end&&<ReferenceLine yAxisId="primary" x={alert} stroke="var(--chart-incident)" strokeDasharray="4 4"/>}
   <Area yAxisId="primary" type="monotone" dataKey="value" name={metricName(metric)} stroke={stroke} strokeWidth={2} fill={'url(#'+id+')'} isAnimationActive={false}/>
-  {secondary&&<Area yAxisId="secondary" type="monotone" dataKey="error" name="Error rate" stroke="#eeac65" strokeWidth={1.5} fill="none" isAnimationActive={false}/>}
-  {compare&&<Area yAxisId="primary" dataKey="baseline" name="Baseline" stroke="#7a9ff5" strokeDasharray="5 4" fill="none" isAnimationActive={false}/>}
-  {compare&&incident&&<Area yAxisId="primary" dataKey="incident" name="Incident level" stroke="#ec8276" strokeDasharray="5 4" fill="none" isAnimationActive={false}/>}
+  {secondary&&<Area yAxisId="secondary" type="monotone" dataKey="error" name="Error rate" stroke="var(--chart-error)" strokeWidth={1.5} fill="none" isAnimationActive={false}/>}
+  {compare&&<Area yAxisId="primary" dataKey="baseline" name="Baseline" stroke="var(--chart-baseline)" strokeDasharray="5 4" fill="none" isAnimationActive={false}/>}
+  {compare&&incident&&<Area yAxisId="primary" dataKey="incident" name="Incident level" stroke="var(--chart-incident)" strokeDasharray="5 4" fill="none" isAnimationActive={false}/>}
  </AreaChart></ResponsiveContainer></div>
 }
 export function Spark({tone='green',variant=0}:{tone?:string,variant?:number}){

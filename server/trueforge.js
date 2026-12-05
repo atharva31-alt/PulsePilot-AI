@@ -175,14 +175,15 @@ export function createTrueForgeAdapter(env=process.env,{pollMs=500}={}){
 
  async function invoke(reasoning,model,signal){
   const timeout=signal;
-  const iterations=reasoning?config.iterationLimit:2;
+  const delegation=reasoning?.delegation;
+  const cap=config.rpm[model]??Infinity;
+  const iterations=delegation?Math.max(2,Math.min(config.iterationLimit,Math.floor(cap/2))):reasoning?config.iterationLimit:2;
   const diagnostics={phase:'rate scheduler',model,iterationLimit:iterations};
   if(reasoning)Object.assign(diagnostics,{responseFormat:config.reasoningFormat,promptBytes:Buffer.byteLength(reasoning.instructions)+Buffer.byteLength(reasoning.input)});
   let sessionPath;
   let turnStartedAt;
   let terminal=false;
   let status,permit,observed,child;
-  const delegation=reasoning?.delegation;
   async function refreshChild(){
    const {data,pagination}=await request(sessionPath+'/turns/'+encodeURIComponent(diagnostics.turnId)+'/events?limit=100',z.object({
     data:z.array(z.object({type:z.string()}).passthrough()),pagination:z.object({next_page_token:z.string().nullish()})

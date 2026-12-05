@@ -7,7 +7,7 @@ export type ApprovalMode='native'|'local'
 export type NativeApproval={status:string,approvalId?:string,toolCallId?:string,sessionId?:string,turnId?:string,requestedAt?:string,decisionId?:string,decidedAt?:string,model?:string,requestSchedulerWaitMs?:number,decisionSchedulerWaitMs?:number}
 export const approvalLabel=(mode?:ApprovalMode)=>mode==='native'?'TrueForge-native approval':'Local demo approval'
 export type TestRun={proposal:Proposal,tests:{name:string,passed:boolean}[],before:Metrics,after:Metrics,passed:boolean,sideEffects:string,rollbackReady:boolean}
-export type Memory={id:string,title:string,service:string,severity:string,seeded:boolean,cause:string,successfulFix:string,outcome:string,lessons:string,score?:number,influence?:string}
+export type Memory={id:string,createdAt?:string,title:string,service:string,severity:string,seeded:boolean,cause:string,successfulFix:string,outcome:string,lessons:string,score?:number,influence?:string}
 export type Diagnosis={summary:string,confidence?:number,references:string[],evidence?:{id:string,observation:string,supports:boolean}[],alternatives:{cause:string,confidence?:number,evidence:string}[],memory:Memory[],modelNote?:string,modelStatus?:string,certainty?:string,limitations?:string[],model?:string}
 export type AgentNode={id:number,title:string,agent:string,status:string,start?:number,duration?:number,input?:unknown,output?:{summary?:string,references?:string[]},tools:unknown[],source?:string,model?:string,error?:string}
 export type ModelAttempt={model:string,state:string,elapsedMs:number,schedulerWaitMs?:number,observedIterations?:number}

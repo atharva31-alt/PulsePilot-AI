@@ -127,9 +127,9 @@ export function Detail({incident,baseline,notify,go}:{incident:Incident,baseline
 export function MemoryScreen({state,initial}:{state:Snapshot,initial:string}){
  const [query,setQuery]=useState(initial)
  const records=state.memory.filter(m=>[m.title,m.service,m.id,m.cause].join(' ').toLowerCase().includes(query.toLowerCase()))
- return <Panel title="Historical incident signatures" action={<span className="micro-label">{records.length} records</span>}>
+ return <Panel title="Historical incident signatures" action={<div className="inline"><span className="micro-label">Local SQLite</span><span className="micro-label">{records.length} records</span></div>}>
   <div className="filters"><label className="search-input"><Search size={16}/><input aria-label="Search memory" placeholder="Search by incident, service or cause…" value={query} onChange={e=>setQuery(e.target.value)}/></label></div>
-  <div className="panel-body">{!records.length&&<Empty title="No matching historical incidents"/>}{records.map(m=><details className="memory-record" key={m.id}><summary><span><strong>{m.title}</strong><small>{m.id} · {m.service} · {m.seeded?'Seeded synthetic incident':'Simulation run'}</small></span><Badge value={m.outcome}/></summary><p>{m.cause||'Cause was not determined'}</p><p>{m.successfulFix||'No successful fix recorded'}</p><p>{m.lessons}</p><details><summary>Stored evidence and decisions</summary><pre>{JSON.stringify(m,null,2)}</pre></details></details>)}</div>
+  <div className="panel-body">{!records.length&&<Empty title="No matching historical incidents"/>}{records.map(m=><details className="memory-record" key={m.id}><summary><span><strong>{m.title}</strong><small>{m.id} · {m.service} · {m.seeded?'Seeded synthetic incident':'Simulation run'}{m.createdAt&&' · '+date(m.createdAt)}</small></span><Badge value={m.outcome}/></summary><p>{m.cause||'Cause was not determined'}</p><p>{m.successfulFix||'No successful fix recorded'}</p><p>{m.lessons}</p><details><summary>Stored evidence and decisions</summary><pre>{JSON.stringify(m,null,2)}</pre></details></details>)}</div>
  </Panel>
 }
 export function Reports({incident}:{incident?:Incident}){

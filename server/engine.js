@@ -63,7 +63,7 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=
   if(i.investigation?.mode==='trueforge'&&!run)i.investigation.mode='hybrid';
   i.report=compileReport(i,summary);
   if(['trueforge','hybrid'].includes(i.investigation?.mode))i.report.modelSummaryStatus=run?'pending':'deterministic_fallback';
-  const record={id:i.id,title:i.title,scenario:i.scenario.id,service:i.service,severity:i.severity,synthetic:true,seeded:false,cause:i.root?.summary,successfulFix:status==='resolved'?i.proposal?.summary:null,attempts:i.sandbox,audit:i.audit,outcome:status,lessons:i.report.lessons};
+  const record={id:i.id,createdAt:i.closedAt,title:i.title,scenario:i.scenario.id,service:i.service,severity:i.severity,synthetic:true,seeded:false,cause:i.root?.summary,successfulFix:status==='resolved'?i.proposal?.summary:null,attempts:i.sandbox,audit:i.audit,outcome:status,lessons:i.report.lessons};
   db.exec('BEGIN IMMEDIATE');
   try{
    db.prepare('INSERT OR REPLACE INTO memory VALUES(?,?)').run(i.id,JSON.stringify(record));
