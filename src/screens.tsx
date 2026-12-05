@@ -10,7 +10,7 @@ export function IncidentList({state,open,launch}:{state:Snapshot,open:(id:string
  const list=state.incidents.filter(i=>(severity==='All severities'||i.severity===severity)&&[i.id,i.title,i.service].join(' ').toLowerCase().includes(query.toLowerCase()))
  return <Panel title="Incident records" action={<span className="micro-label">{list.length} results</span>}>
   <div className="filters"><label className="search-input"><Search size={16}/><input aria-label="Search incidents" placeholder="Search incidents…" value={query} onChange={e=>setQuery(e.target.value)}/></label><select aria-label="Severity" value={severity} onChange={e=>setSeverity(e.target.value)}><option>All severities</option><option>CRITICAL</option><option>HIGH</option></select></div>
-  {!list.length?<Empty title="No matching incidents"><button onClick={launch} className="button secondary">Simulate an incident</button></Empty>:<div className="table-wrap"><table><thead><tr><th>Incident</th><th>Severity</th><th>Status</th><th>Detected</th></tr></thead><tbody>{list.map(i=><tr key={i.id}><td><button className="table-link" onClick={()=>open(i.id)}>{i.title}<small>{i.id} · {i.service}</small></button></td><td><Badge value={i.severity}/></td><td><Badge value={i.status}/></td><td>{date(i.createdAt)}</td></tr>)}</tbody></table></div>}
+  {!list.length?<Empty title="No matching incidents" action={<button onClick={launch} className="button secondary">Simulate an incident</button>}/>:<div className="table-wrap"><table><thead><tr><th>Incident</th><th>Severity</th><th>Status</th><th>Detected</th></tr></thead><tbody>{list.map(i=><tr key={i.id}><td><button className="table-link" onClick={()=>open(i.id)}>{i.title}<small>{i.id} · {i.service}</small></button></td><td><Badge value={i.severity}/></td><td><Badge value={i.status}/></td><td>{date(i.createdAt)}</td></tr>)}</tbody></table></div>}
  </Panel>
 }
 export function Logs({logs,notify}:{logs:Log[],notify:(text:string)=>void}){
@@ -100,7 +100,7 @@ export function Approvals({incidents,decide}:{incidents:Incident[],decide:(i:Inc
   </Panel>)}
   {target&&<Modal title="Confirm simulated remediation" close={()=>setConfirm(undefined)}>
    <p>{target.proposal.summary}</p><p className="muted"><code>{target.service}</code> · {approvalLabel(target.approvalMode)}</p>
-   <div className="actions end"><button autoFocus className="button secondary" onClick={()=>setConfirm(undefined)}>Cancel</button><button className="button primary" disabled={busy} onClick={async()=>{setConfirm(undefined);setBusy(true);try{await decide(target,'approve',notes[target.id]||'')}finally{setBusy(false)}}}>Confirm approval</button></div>
+   <div className="actions end"><button data-dialog-focus className="button secondary" onClick={()=>setConfirm(undefined)}>Cancel</button><button className="button primary" disabled={busy} onClick={async()=>{setConfirm(undefined);setBusy(true);try{await decide(target,'approve',notes[target.id]||'')}finally{setBusy(false)}}}>Confirm approval</button></div>
   </Modal>}
   {pending.map(i=><Sandbox key={i.id} incident={i}/>)}
   {audits.map(i=><div key={i.id} className="audit-block"><h3>{i.id} · {i.title}</h3><Audit incident={i}/></div>)}

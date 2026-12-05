@@ -1,4 +1,4 @@
-import {useEffect,useState,type FormEvent} from 'react'
+import {useEffect,useRef,useState,type FormEvent} from 'react'
 import {Activity,Box,Cloud,GitFork,Globe,Triangle} from 'lucide-react'
 import {CartesianGrid,Line,LineChart,ResponsiveContainer,Tooltip,XAxis,YAxis} from 'recharts'
 import {Badge,Empty,Modal,Panel} from './ui'
@@ -52,19 +52,25 @@ export function Monitoring({page,token,go,id}:{page:string,token:string,go:(path
  const [remove,setRemove]=useState<Service>()
  const [busy,setBusy]=useState(false)
  const [formError,setFormError]=useState('')
- async function refresh(signal?:AbortSignal){
+ const pendingRefresh=useRef<AbortController>(null)
+ const mutation=useRef(false)
+ async function refresh(){
+  pendingRefresh.current?.abort()
+  const controller=new AbortController()
+  pendingRefresh.current=controller
+  const {signal}=controller
   try{
    const response=await fetch('/api/monitoring',{signal})
    if(!response.ok)throw Error('Could not load monitoring data.')
    const snapshot=await response.json()
    if(!signal?.aborted){setData(snapshot);setError('')}
-  }catch(e){if(!signal?.aborted)setError(e instanceof Error?e.message:'Could not load monitoring data.')}
+  }catch(e){if(!signal.aborted)setError(e instanceof Error?e.message:'Could not load monitoring data.')}
+  finally{if(pendingRefresh.current===controller)pendingRefresh.current=null}
  }
  useEffect(()=>{
-  const controller=new AbortController()
-  void refresh(controller.signal)
-  const timer=setInterval(()=>void refresh(controller.signal),5000)
-  return ()=>{clearInterval(timer);controller.abort()}
+  void refresh()
+  const timer=setInterval(()=>{if(!pendingRefresh.current&&!mutation.current)void refresh()},5000)
+  return ()=>{clearInterval(timer);pendingRefresh.current?.abort()}
  },[])
  async function write(path:string,payload:unknown){
   const response=await fetch('/api/monitoring'+path,{method:'POST',headers:{'Content-Type':'application/json','X-Pulse-Token':token},body:JSON.stringify(payload)})
@@ -73,6 +79,8 @@ export function Monitoring({page,token,go,id}:{page:string,token:string,go:(path
   return output
  }
  async function act(service:Service,action:string){
+  if(mutation.current)return
+  mutation.current=true
   setBusy(true);setNotice('')
   try{
    const result=await write('/'+service.id,{action})
@@ -81,25 +89,26 @@ export function Monitoring({page,token,go,id}:{page:string,token:string,go:(path
    if(action==='remove'&&id)go('Connected Services')
    await refresh()
   }catch(e){setNotice(e instanceof Error?e.message:'Request failed')}
-  finally{setBusy(false)}
+  finally{mutation.current=false;setBusy(false)}
  }
  async function submit(event:FormEvent){
   event.preventDefault()
-  if(!edit)return
+  if(!edit||mutation.current)return
+  mutation.current=true
   setFormError('');setBusy(true)
   try{
    const result=await write(edit.id?'/'+edit.id:'',edit.id?{action:'edit',service:edit.values}:edit.values)
    setNotice(edit.id?'Service settings saved':result.last?'Service registered · first check '+format(result.last.outcome):'Service registered · first check pending')
    setEdit(undefined);await refresh()
   }catch(e){setFormError(e instanceof Error?e.message:'Request failed')}
-  finally{setBusy(false)}
+  finally{mutation.current=false;setBusy(false)}
  }
  const start=(service?:Service)=>{
   const values=service?Object.fromEntries(Object.keys(defaults).map(key=>[key,service[key as keyof Settings]])) as Settings:defaults
   setFormError('');setEdit({id:service?.id,values})
  }
  const selected=data?.services.find(s=>s.id===id)
- if(!data)return <Panel title="Monitoring data"><Empty title={error||'Loading connected services…'}/></Panel>
+ if(!data)return <Panel title="Monitoring data"><Empty title={error||'Loading connected services…'} action={error&&<button className="button secondary" onClick={()=>void refresh()}>Retry</button>}/></Panel>
  const {services,incidents}=data
  const checked=services.reduce((sum,s)=>sum+s.checks,0),successful=services.reduce((sum,s)=>sum+s.successes,0)
  const timed=services.reduce((sum,s)=>sum+(s.responses||0),0)
@@ -139,22 +148,24 @@ export function Monitoring({page,token,go,id}:{page:string,token:string,go:(path
    <Incidents incidents={incidents.filter(i=>i.serviceId===selected.id)}/>
   </>:<>
    <Panel title="Website monitoring" action={services.length?<button className="button primary small" disabled={!token} onClick={()=>start()}>Connect service</button>:undefined}>
-    {services.length?<div className="panel-body monitor-grid">{services.map(s=><button className="record monitor-card" key={s.id} onClick={()=>go('Connected Services?id='+s.id)}>
+    {services.length?<div className="panel-body monitor-grid">{services.map(s=><button className="record monitor-card" key={s.id} onClick={()=>{setNotice('');go('Connected Services?id='+s.id)}}>
      <Globe size={20}/><div><strong>{s.name}</strong><p className="monitor-url">{s.url}</p><small>{percentage(s.successes,s.checks)} observed uptime</small></div><small>{displayStatus(s)}</small>
-    </button>)}</div>:<Empty title="Connect your first website"><span>Monitor a public website and see availability incidents as they happen.</span>
-     <button className="button primary" disabled={!token} onClick={()=>start()}>Connect your first service</button></Empty>}
+    </button>)}</div>:<Empty title="Connect your first website"
+     action={<button className="button primary" disabled={!token} onClick={()=>start()}>Connect your first service</button>}>
+     Monitor a public website and see availability incidents as they happen.
+    </Empty>}
    </Panel>
    <Panel title="Infrastructure integrations"><div className="panel-body monitor-grid">{planned.map(([name,Icon,description])=><div className="record monitor-card" key={name}><Icon size={20}/><div><strong>{name}</strong><p>{description}</p></div><span className="micro-label">Planned</span></div>)}</div></Panel>
   </>}
  </>}
  {edit&&<Modal title={edit.id?'Edit service':'Connect service'} close={()=>{if(!busy)setEdit(undefined)}}><form className="monitor-form" onSubmit={submit}>
-  <label className="field">Service name<input required maxLength={80} value={edit.values.name} onChange={e=>setEdit({...edit,values:{...edit.values,name:e.target.value}})}/></label>
+  <label className="field">Service name<input data-dialog-focus required maxLength={80} value={edit.values.name} onChange={e=>setEdit({...edit,values:{...edit.values,name:e.target.value}})}/></label>
   <label className="field">Website URL<input required type="url" maxLength={1000} placeholder="https://example.com" readOnly={!!edit.id} value={edit.values.url} onChange={e=>setEdit({...edit,values:{...edit.values,url:e.target.value}})}/></label>
   <label className="field">Description (optional)<textarea maxLength={240} value={edit.values.description} onChange={e=>setEdit({...edit,values:{...edit.values,description:e.target.value}})}/></label>
   <details><summary>Monitoring settings</summary><div className="monitor-grid">{numberFields.map(([key,label,min,max])=><label className="field" key={key}>{label}<input type="number" required min={min} max={max} value={edit.values[key]} onChange={e=>setEdit({...edit,values:{...edit.values,[key]:e.target.valueAsNumber}})}/></label>)}</div></details>
   {formError&&<p role="alert" className="red">{formError}</p>}
   <div className="actions end"><button type="button" className="button secondary" disabled={busy} onClick={()=>setEdit(undefined)}>Cancel</button><button className="button primary" disabled={busy} type="submit">{busy?'Checking…':edit.id?'Save settings':'Connect service'}</button></div>
  </form></Modal>}
- {remove&&<Modal title="Remove service" close={()=>setRemove(undefined)}><p>Remove {remove.name} and its monitoring history?</p><div className="actions end"><button autoFocus className="button secondary" disabled={busy} onClick={()=>setRemove(undefined)}>Cancel</button><button className="button secondary danger" disabled={busy} onClick={()=>void act(remove,'remove')}>Remove service</button></div></Modal>}
+ {remove&&<Modal title="Remove service" close={()=>setRemove(undefined)}><p>Remove {remove.name} and its monitoring history?</p><div className="actions end"><button data-dialog-focus className="button secondary" disabled={busy} onClick={()=>setRemove(undefined)}>Cancel</button><button className="button secondary danger" disabled={busy} onClick={()=>void act(remove,'remove')}>Remove service</button></div></Modal>}
  </>
 }

@@ -14,6 +14,7 @@ test('onboard and inspect a service on narrow screens in both themes',async({pag
  })
  await page.route('**/api/monitoring/example-1',async route=>{
   const input=route.request().postDataJSON()
+  if(input.action==='check')return route.fulfill({json:services[0].last})
   if(input.action==='remove')services=[]
   else if(input.action==='pause')services[0].paused=true
   else if(input.action==='resume')services[0].paused=false
@@ -43,13 +44,18 @@ test('onboard and inspect a service on narrow screens in both themes',async({pag
  await page.screenshot({path:info.outputPath('service-details-desktop-light.png'),fullPage:true})
  await page.setViewportSize({width:390,height:900})
  await page.screenshot({path:info.outputPath('service-details-mobile-light.png'),fullPage:true})
+ await page.getByRole('button',{name:'Run health check'}).click()
+ await expect(page.getByRole('status')).toContainText('Check completed · Healthy')
  await page.getByRole('button',{name:'Pause',exact:true}).click()
  await expect(page.getByRole('button',{name:'Resume',exact:true})).toBeVisible()
  await page.getByRole('button',{name:'Resume',exact:true}).click()
  await page.getByRole('button',{name:'Edit settings'}).click()
- await page.getByLabel('Service name').fill('Storefront edited')
+ const longName='Storefront-'+ 'x'.repeat(65)
+ await page.getByLabel('Service name').fill(longName)
  await page.getByRole('button',{name:'Save settings'}).click()
- await expect(page.getByRole('heading',{name:'Storefront edited'})).toBeVisible()
+ await expect(page.getByRole('heading',{name:longName})).toBeVisible()
+ await page.setViewportSize({width:320,height:840})
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(320)
  await page.getByRole('button',{name:'Remove service'}).click()
  await page.getByRole('dialog',{name:'Remove service'}).getByRole('button',{name:'Remove service'}).click()
  await expect(page.getByRole('button',{name:'Connect your first service'})).toBeVisible()

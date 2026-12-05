@@ -10,13 +10,23 @@ export function Badge({value}:{value:string}){
 export function Panel({title,action,children,className=''}:{title:string,action?:ReactNode,children:ReactNode,className?:string}){
  return <section className={'panel '+className}><div className="panel-head"><h2>{title}</h2>{action}</div>{children}</section>
 }
-export function Empty({title,children}:{title:string,children?:ReactNode}){
- return <div className="empty"><Radio size={23}/><strong>{title}</strong>{children&&<span>{children}</span>}</div>
+export function Empty({title,children,action}:{title:string,children?:ReactNode,action?:ReactNode}){
+ return <div className="empty"><Radio size={24} aria-hidden="true"/><strong>{title}</strong>{children&&<div className="empty-description">{children}</div>}{action&&<div className="empty-action">{action}</div>}</div>
 }
 export function Modal({title,children,close}:{title:string,children:ReactNode,close:()=>void}){
  const ref=useRef<HTMLDialogElement>(null)
  const id=useId()
- useEffect(()=>{const dialog=ref.current;dialog?.showModal();return ()=>dialog?.close()},[])
+ useEffect(()=>{
+  const dialog=ref.current
+  const opener=document.activeElement
+  dialog?.showModal()
+  const initial=dialog?.querySelector<HTMLElement>('[data-dialog-focus]')
+  initial?.focus()
+  return ()=>{
+   dialog?.close()
+   if(opener instanceof HTMLElement&&opener.isConnected&&document.activeElement===document.body)opener.focus()
+  }
+ },[])
  return <dialog ref={ref} aria-labelledby={id} onCancel={e=>{e.preventDefault();close()}} onClick={e=>{if(e.target===e.currentTarget)close()}}><div className="modal-body"><header><h2 id={id}>{title}</h2><button aria-label="Close" className="icon-button" onClick={close}><X size={19}/></button></header>{children}</div></dialog>
 }
 export function Timeline({events,empty='Waiting for the first incident',compact=false}:{events:Timing[],empty?:string,compact?:boolean}){

@@ -1,6 +1,6 @@
 import {lazy,Suspense,useCallback,useEffect,useState} from 'react'
 import {createRoot} from 'react-dom/client'
-import {Activity,Bell,BookOpen,Bot,ChevronDown,ChevronLeft,ChevronRight,CircleAlert,Command,FileBarChart2,FlaskConical,GitFork,LayoutDashboard,Maximize,Menu,Moon,PanelLeftClose,Plus,Radio,Search,Settings as SettingsIcon,ShieldCheck,Sun,Terminal,Wifi,Zap} from 'lucide-react'
+import {Activity,Bell,BookOpen,Bot,ChevronLeft,ChevronRight,CircleAlert,Command,FileBarChart2,FlaskConical,GitFork,LayoutDashboard,Maximize,Menu,Moon,PanelLeftClose,Plus,Radio,Search,Settings as SettingsIcon,ShieldCheck,Sun,Wifi,Zap} from 'lucide-react'
 import {motion,useReducedMotion} from 'framer-motion'
 import '@fontsource/inter/latin-400.css'
 import '@fontsource/inter/latin-500.css'
@@ -10,6 +10,7 @@ import '@fontsource/jetbrains-mono/latin-400.css'
 import './styles.css'
 import type {ApprovalMode,Incident,Snapshot} from './model'
 import {Badge,Modal,Timeline} from './ui'
+import {WorkspaceSelector} from './workspace-selector'
 import {Monitoring} from './monitoring'
 import {Overview} from './overview'
 import {Approvals,Detail,IncidentList,MemoryScreen,Observability,Reports,Sandbox,Settings,type Preferences} from './screens'
@@ -65,9 +66,10 @@ function App(){
   const drawer=document.querySelector<HTMLElement>('.sidebar')
   drawer?.querySelector<HTMLElement>('.drawer-close')?.focus()
   const key=(e:KeyboardEvent)=>{
+   if(e.defaultPrevented)return
    if(e.key==='Escape'){e.preventDefault();setMobile(false)}
    if(e.key!=='Tab'||!drawer)return
-   const buttons=[...drawer.querySelectorAll<HTMLElement>('button')].filter(el=>el.offsetParent!==null)
+   const buttons=[...drawer.querySelectorAll<HTMLElement>('button:not(:disabled),a[href],select,input,[tabindex="0"]')].filter(el=>el.offsetParent!==null)
    const first=buttons[0],last=buttons.at(-1)
    if(e.shiftKey&&document.activeElement===first){e.preventDefault();last?.focus()}
    else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first?.focus()}
@@ -134,6 +136,12 @@ function App(){
  const report=state?.incidents.find(i=>i.id===id&&i.report)||(!id?state?.incidents.find(i=>i.report):undefined)
  const navName=path==='incident'?'Incidents':page[0]
  const events=live?[]:state?.incidents.flatMap(i=>i.timeline).sort((a,b)=>a.time.localeCompare(b.time))||[]
+ const commands=[...(live?[]:[['Simulate Incident',Zap] as const]),...visiblePages]
+  .filter(([name])=>name.toLowerCase().includes(query.trim().toLowerCase()))
+ const executeCommand=(name:string)=>{
+  if(name==='Simulate Incident')showLaunch()
+  else{go(name);setPopover('')}
+ }
  const pending=state?.incidents.filter(i=>i.status==='awaiting_approval').length||0
  const pick=(records:Incident[],value?:string)=>records.length>0&&<label className="inline muted"><span>Incident</span><select aria-label="Select incident" value={value||''} onChange={e=>go(page[0]+'?id='+e.target.value)}>{!value&&<option value="">Select incident</option>}{records.map(i=><option key={i.id} value={i.id}>{i.title} · {i.id}</option>)}</select></label>
  let content
@@ -156,13 +164,14 @@ function App(){
   {mobile&&<button aria-label="Close navigation" className="nav-scrim" onClick={()=>setMobile(false)}/>}
   <aside className="sidebar" aria-label="Primary" role={mobile?'dialog':undefined} aria-modal={mobile||undefined}><button className="icon-button drawer-close" aria-label="Close navigation drawer" onClick={()=>setMobile(false)}>×</button>
    <button className="brand" onClick={()=>go(live?'Live Overview':'Overview')} title="PulsePilot AI overview"><Logo/><span><strong>PulsePilot<span> AI</span></strong><small>INCIDENT RESPONSE</small></span></button>
-   <div className="workspace"><div className="workspace-icon"><Terminal size={16}/></div><div><strong>Operations console</strong><small>Incident Response Workspace</small></div><ChevronDown size={14} className="muted"/></div>
+   <WorkspaceSelector key={String(live)+String(mobile)} live={live} expand={()=>setCollapsed(false)}
+    select={next=>{if(next!==live)go(next?'Live Overview':'Overview')}}/>
    <nav className="navigation" aria-label="Main navigation"><div className="nav-label">WORKSPACE</div>{visiblePages.map(([name,Icon])=><div key={name}>{name==='Incident Memory'&&<div className="nav-label second-label">KNOWLEDGE & SYSTEM</div>}<button title={name} className={navName===name?'active':''} aria-current={navName===name?'page':undefined} onClick={()=>go(name)}><Icon size={17}/><span>{name}</span>{name==='Approval Center'&&pending>0&&<b>{pending}</b>}</button></div>)}</nav>
-   <div className="sidebar-bottom"><label className="field workspace-mode"><span>Workspace mode</span><select aria-label="Workspace mode" value={live?'Live Monitoring':'Simulation Mode'} onChange={e=>go(e.target.value==='Live Monitoring'?'Live Overview':'Overview')}><option>Simulation Mode</option><option>Live Monitoring</option></select></label><button className="icon-button compact-mode" aria-label={live?'Switch to Simulation Mode':'Switch to Live Monitoring'} title={live?'Simulation Mode':'Live Monitoring'} onClick={()=>go(live?'Overview':'Live Overview')}><Radio size={17}/></button><button className="collapse" onClick={()=>setCollapsed(!collapsed)} title={collapsed?'Expand sidebar':'Collapse sidebar'}><PanelLeftClose size={16}/><span>Collapse sidebar</span></button></div>
+   <div className="sidebar-bottom"><button className="collapse" onClick={()=>setCollapsed(!collapsed)} title={collapsed?'Expand sidebar':'Collapse sidebar'}><PanelLeftClose size={16}/><span>Collapse sidebar</span></button></div>
   </aside>
   <div className="workspace-body" inert={mobile}>
    <header className="topbar"><div className="breadcrumbs"><button className="icon-button mobile-menu" aria-label="Open navigation" onClick={()=>setMobile(true)}><Menu size={22}/></button><span className="breadcrumb-root">Workspace</span><ChevronRight size={14}/><strong>{path==='incident'?'Incident detail':page[0]}</strong></div>
-    <div className="top-actions"><button className="command" onClick={()=>{setQuery('');setPopover('command')}} aria-label="Open command palette"><Search size={16}/><span>Search anything…</span><kbd><Command size={11}/> K</kbd></button><span className="top-divider"/><button className="icon-button bell" aria-label="Notifications" onClick={()=>{setPopover('notifications');setSeen(events.length)}}><Bell size={19}/>{events.length>seen&&<i/>}</button><button className="icon-button" aria-label="Toggle color theme" onClick={toggleTheme}>{theme==='dark'?<Sun size={19}/>:<Moon size={19}/>}</button>{!live&&<button className="avatar" title="Operator" aria-label="Operator demo guide" onClick={()=>setPopover('guide')}>OP</button>}</div>
+    <div className="top-actions"><button className="command" onClick={()=>{setQuery('');setPopover('command')}} aria-label="Open command palette"><Search size={16}/><span>Search anything…</span><kbd><Command size={11}/> K</kbd></button><span className="top-divider"/>{!live&&<button className="icon-button bell" aria-label="Notifications" onClick={()=>{setPopover('notifications');setSeen(events.length)}}><Bell size={19}/>{events.length>seen&&<i/>}</button>}<button className="icon-button" aria-label="Toggle color theme" onClick={toggleTheme}>{theme==='dark'?<Sun size={19}/>:<Moon size={19}/>}</button>{!live&&<button className="avatar" title="Operator" aria-label="Operator demo guide" onClick={()=>setPopover('guide')}>OP</button>}</div>
    </header>
    <main>
     <div className="page-head"><div><div className="page-kicker"><span className={'status-dot '+(connected?'':'offline')}/>{connected?'CONNECTED':'CONNECTING'} <span> / </span> {live?'LIVE MONITORING':state?.trueForgeInvestigationEnabled?'TRUEFORGE INVESTIGATION + SIMULATION':state?.modelEnabled?'SIMULATION + OLLAMA BRIEFING':'SIMULATION MODE'}</div><h1>{path==='incident'?'Incident detail':page[0]==='Overview'?'Operations overview':page[0]}</h1><p>{path==='incident'?'Inspect evidence, agent activity, and remediation.':page[2]}</p></div>
@@ -172,9 +181,13 @@ function App(){
     <footer><span><Logo/>PulsePilot AI</span><span><Wifi size={14}/>{connected?'Live feed connected':'Reconnecting'}</span></footer>
    </main>
   </div>
-  {popover&&<Modal title={popover==='simulate'?'Simulate incident':popover==='command'?'Command palette':popover==='notifications'?'Notifications':popover==='reset'?'Reset simulation data':'PulsePilot AI demo guide'} close={()=>setPopover('')}>
+  {popover&&<Modal key={popover} title={popover==='simulate'?'Simulate incident':popover==='command'?'Command palette':popover==='notifications'?'Notifications':popover==='reset'?'Reset simulation data':'PulsePilot AI demo guide'} close={()=>setPopover('')}>
    {popover==='simulate'&&<><p className="muted">Choose a synthetic scenario to start the investigation.</p><div className="scenario-list" role="radiogroup" aria-label="Scenario">{state?.scenarios.map(s=><label key={s.id} className={'scenario '+(scenario===s.id?'selected':'')}><input type="radio" name="scenario" checked={scenario===s.id} onChange={()=>setScenario(s.id)}/><span><strong>{s.title}</strong><small>{s.service}</small></span><Badge value={s.severity}/></label>)}</div>{nativeEnabled&&<label className="field">Approval provider<select value={selectedApprovalMode} onChange={e=>setApprovalMode(e.target.value as ApprovalMode)}><option value="native">TrueForge native</option><option value="local">Local demo approval</option></select></label>}<div className="simulation-options"><label className="field">Speed<select value={preferences.speed} onChange={e=>setPreferences({...preferences,speed:Number(e.target.value)})}><option value="0.45">Accelerated</option><option value="1">Quick</option><option value="26">Presentation</option></select></label><span className="muted">{preferences.timeout}s approval window</span></div><div className="actions end"><button className="button secondary" onClick={()=>setPopover('')}>Cancel</button><button className="button primary" disabled={busy} onClick={launch}><Zap size={16}/>{busy?'Starting…':'Start simulation'}</button></div></>}
-   {popover==='command'&&<><label className="search-input"><Search size={17}/><input autoFocus aria-label="Search commands" placeholder="Find a screen or action…" value={query} onChange={e=>setQuery(e.target.value)}/></label><div className="command-results">{[...(live?[]:[['Simulate Incident',Zap]]),...visiblePages].filter(([name])=>String(name).toLowerCase().includes(query.toLowerCase())).map(([name,Icon])=>{const ItemIcon=Icon as typeof Activity;return <button key={String(name)} onClick={()=>{if(name==='Simulate Incident')showLaunch();else{go(String(name));setPopover('')}}}><ItemIcon size={17}/>{String(name)}<ChevronRight size={14}/></button>})}</div></>}
+   {popover==='command'&&<form className="command-form" onSubmit={event=>{event.preventDefault();if(commands.length)executeCommand(commands[0][0])}}>
+    <label className="search-input"><Search size={17}/><input data-dialog-focus aria-label="Search commands" placeholder="Find a screen or action…" value={query} onChange={e=>setQuery(e.target.value)}/></label>
+    <div className="command-results">{commands.map(([name,ItemIcon])=><button key={name} type="button" onClick={()=>executeCommand(name)}><ItemIcon size={17}/>{name}<ChevronRight size={14}/></button>)}</div>
+    {!commands.length&&<p role="status" className="muted">No matching commands</p>}
+   </form>}
    {popover==='notifications'&&<Timeline events={events.slice(-20)} empty="You're all caught up"/>}
    {popover==='reset'&&<><p>Reset removes all simulation runs, reports, recorded decisions, and generated memory. Seeded synthetic history stays available.</p><div className="actions end"><button className="button secondary" onClick={()=>setPopover('')}>Cancel</button><button className="button secondary danger" disabled={busy} onClick={async()=>{setBusy(true);try{await post('reset',{});setPopover('');setSeen(0);go('Overview');notify('Demo reset')}catch(error){notify(error instanceof Error?error.message:'Request failed')}finally{setBusy(false)}}}>Reset demo</button></div></>}
    {popover==='guide'&&<><div className="guide-brand"><Logo/><div><strong>Detect. Diagnose. Resolve.</strong><p>AI-powered incident detection, investigation and response</p></div></div><ol className="guide-list"><li>Start the Checkout API failure scenario.</li><li>Inspect log, metric, and configuration evidence in the live workflow.</li><li>Review the sandbox results and approve the tested configuration rollback.</li><li>Watch the health checks complete, download the report, and open Incident Memory.</li></ol><div className="actions"><button className="button primary" onClick={showLaunch}><Plus size={16}/>Start guided scenario</button><button className="button secondary" onClick={()=>{const request=document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen?.();request?.catch(()=>notify('Fullscreen unavailable'));setPopover('')}}><Maximize size={16}/>Toggle fullscreen</button></div></>}

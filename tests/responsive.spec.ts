@@ -1,15 +1,16 @@
 import {test,expect} from '@playwright/test'
 
-const widths=[320,360,375,390,414,430,768,1024,1280,1366,1440,1920,2560]
+const widths=[320,360,375,390,414,480,768,1024,1280,1366,1440,1536,1920]
 const screens=[
  ['overview','Operations overview'],['incidents','Incidents'],['live-agent-workflow','Live Agent Workflow'],
  ['observability','Observability'],['approval-center','Approval Center'],['sandbox','Sandbox'],
- ['incident-memory','Incident Memory'],['reports','Reports'],['settings','Settings']
+ ['incident-memory','Incident Memory'],['reports','Reports'],['settings','Settings'],
+ ['connected-services','Connected Services'],['live-overview','Live Overview'],['monitoring-incidents','Monitoring Incidents']
 ]
 
 test('all screens fit supported widths and both themes',async({page},info)=>{
  test.skip(info.project.name!=='desktop','This sweep sets every requested viewport explicitly')
- test.setTimeout(120000)
+ test.setTimeout(180000)
  await page.goto('/')
  for(const theme of ['light','dark']){
   await page.getByRole('button',{name:'Toggle color theme'}).click()
@@ -20,9 +21,27 @@ test('all screens fit supported widths and both themes',async({page},info)=>{
    for(const width of widths){
     await page.setViewportSize({width,height:840})
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),theme+' '+hash+' at '+width).toBe(true)
+    const overlap=await page.evaluate(()=>{
+     const heading=document.querySelector('main h1')?.getBoundingClientRect()
+     const actions=document.querySelector('.header-actions')?.getBoundingClientRect()
+     return !!(heading&&actions&&actions.width&&actions.height&&
+      heading.left<actions.right&&heading.right>actions.left&&heading.top<actions.bottom&&heading.bottom>actions.top)
+    })
+    expect(overlap,theme+' '+hash+' action and heading at '+width).toBe(false)
+    const cardsOverlap=await page.evaluate(()=>[...document.querySelectorAll('.stat-grid')].some(grid=>{
+     const cards=[...grid.children].map(card=>card.getBoundingClientRect())
+     return cards.some((a,index)=>cards.slice(index+1).some(b=>
+      a.left<b.right-.5&&a.right>b.left+.5&&a.top<b.bottom-.5&&a.bottom>b.top+.5))
+    }))
+    expect(cardsOverlap,theme+' '+hash+' metric cards at '+width).toBe(false)
+   }
+   for(const width of [1440,768,390]){
+    await page.setViewportSize({width,height:900})
+    await page.screenshot({path:info.outputPath(`${theme}-${width}-${hash}.png`),animations:'disabled'})
    }
   }
  }
+ await page.evaluate(()=>location.hash='settings')
  await page.setViewportSize({width:1440,height:900})
  await page.getByRole('heading',{name:'Runtime connection'}).waitFor()
  await expect(page.getByText('Disabled',{exact:true})).toBeVisible()
