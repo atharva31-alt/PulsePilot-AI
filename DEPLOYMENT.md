@@ -159,3 +159,21 @@ PostgreSQL, Redis, the approval listener and TrueForge have no public route.
 Full verification with real Gemini and Zep credentials and public certificate
 issuance requires your deployment. Provider quotas and a DNS hostname remain
 external prerequisites for the full HTTPS AI demo.
+
+
+## Railway persistent volume
+
+Attach a writable volume at `/app/data`, leave `PULSE_DB` at
+`/app/data/pulsepilot.sqlite`, and use the image entrypoint and default start
+command. The mounted directory replaces the image's data directory. On startup
+the entrypoint repairs ownership and restricts access to the mount, the configured
+SQLite file and its existing sidecars. It then drops root and all capabilities
+before starting Node. Use one PulsePilot instance per SQLite volume. Preserve
+your existing volume on redeploy. If the platform forces a non-root startup or
+does not allow ownership changes, provision the volume and SQLite files for
+UID/GID 1000 before startup.
+
+Compose continues to start directly as the `node` user with all capabilities
+dropped. Its named volume is initialized from the image's owned data directory.
+If you substitute an existing bind mount, provision its ownership for UID/GID
+1000 on the host first.

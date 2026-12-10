@@ -44,6 +44,7 @@ services:
 
   pulsepilot:
     build: .
+    user: node
     restart: unless-stopped
     init: true
     environment:
