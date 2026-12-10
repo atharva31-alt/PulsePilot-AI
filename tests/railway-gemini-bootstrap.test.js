@@ -60,3 +60,32 @@ test('Gemini bootstrap still creates a missing provider with the supplied key',a
  await run();
  assert.deepEqual(writes,[{method:'POST',body:{manifest:{type:'google-gemini',auth:{api_key:'fixture-key'},models:[next]}}}]);
 });
+
+test('memory migration updates the same immutable ID, keeps its manifest and skips redundant PUTs',async t=>{
+ const id='existing-memory-agent';
+ const manifest={model:{name:'google-gemini/gemini-3-1-flash-lite',params:{temperature:0.2}},
+  config:{memory:{enabled:true}},mcp_servers:[],skills:[],instructions:'Keep these instructions.'};
+ const agent={id,name:'pulsepilot-incident-memory',description:'Keep this description.',manifest};
+ const writes=[];
+ const handler=createServer(async(req,res)=>{
+  if(req.method==='PUT'){
+   let data='';
+   for await(const chunk of req)data+=chunk;
+   writes.push({url:req.url,body:JSON.parse(data)});
+   agent.manifest=writes.at(-1).body.manifest;
+  }
+  res.setHeader('Content-Type','application/json');
+  res.end(JSON.stringify({data:req.url.endsWith('/models')?[{name:'google-gemini/'+next.name}]:agent}));
+ }).listen(0,'127.0.0.1');
+ await once(handler,'listening');
+ t.after(()=>new Promise(resolve=>handler.close(resolve)));
+ const env={...process.env,PORT:String(handler.address().port),TF_BOOTSTRAP_MEMORY_AGENT_ID:id,
+  TF_BOOTSTRAP_MODEL_ID:next.model_id,TF_BOOTSTRAP_MODEL_NAME:''};
+ for(let n=0;n<2;n++){
+  const {stdout}=await exec(process.execPath,[script,'migrate-memory-model'],{env});
+  assert.match(stdout,/TRUEFORGE_MEMORY_AGENT_ID=existing-memory-agent/);
+ }
+ assert.deepEqual(writes,[{url:'/api/v1/agents/'+id,body:{manifest:{
+  ...manifest,model:{...manifest.model,name:'google-gemini/'+next.name}
+ }}}]);
+});

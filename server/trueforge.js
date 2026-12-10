@@ -181,7 +181,7 @@ export function createTrueForgeAdapter(env=process.env,{pollMs=500}={}){
   const timeout=signal;
   const delegation=reasoning?.delegation;
   const cap=config.rpm[model]??config.rpm['*']??Infinity;
-  const iterations=delegation?Math.max(2,Math.min(config.delegatedAssessmentIterations,Math.floor(cap/2))):reasoning?(reasoning.iterationLimit??config.iterationLimit):2;
+  const iterations=delegation?Math.max(2,Math.min(reasoning.iterationLimit??config.delegatedAssessmentIterations,Math.floor(cap/2))):reasoning?(reasoning.iterationLimit??config.iterationLimit):2;
   const diagnostics={phase:'rate scheduler',model,iterationLimit:iterations};
   if(reasoning)Object.assign(diagnostics,{responseFormat:config.reasoningFormat,promptBytes:Buffer.byteLength(reasoning.instructions)+Buffer.byteLength(reasoning.input)});
   let sessionPath;
@@ -210,7 +210,9 @@ export function createTrueForgeAdapter(env=process.env,{pollMs=500}={}){
    }
    if(latest.status==='failed'){
     diagnostics.delegationFailure=latest.failure;
-    throw new RuntimeFailure('delegation_failed');
+    diagnostics.delegationValidationIssue=latest.validationIssue;
+    if(terminal||!['invalid_json','invalid_shape'].includes(latest.validationIssue))
+     throw new RuntimeFailure('delegation_failed');
    }
   }
   const queuedAt=performance.now();
@@ -265,6 +267,7 @@ export function createTrueForgeAdapter(env=process.env,{pollMs=500}={}){
    }
    if(current.session_id!==sessionId)throw new RuntimeFailure('protocol_error');
    terminal=current.state.status!=='paused';
+   diagnostics.turnTerminal=terminal;
    const state=current.state;
    diagnostics.phase='turn result';
    if(state.metrics)diagnostics.usage=state.metrics;

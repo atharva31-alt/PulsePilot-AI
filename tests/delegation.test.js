@@ -26,3 +26,16 @@ test('unassociated, incomplete, child error and invalid evidence remain unverifi
  const bad=events();bad[2].state.output.content='{"summary":"invented","references":["FAKE"]}';
  assert.equal(inspectDelegation(bad,spec).failure,'invalid_child_finding');
 });
+
+test('delegated JSON accepts the documented text-block form and one JSON fence',()=>{
+ const trail=events();
+ const output=trail[2].state.output;
+ output.content=[{type:'text',text:'```json\n'+output.content+'\n```'}];
+ assert.deepEqual(inspectDelegation(trail,spec).finding,{summary:'Connection error',references:['LOG-03']});
+ output.content=[{type:'text',text:'```json\n{"summary":"Made up","references":["FAKE"]}\n```'}];
+ assert.equal(inspectDelegation(trail,spec).validationIssue,'unknown_evidence');
+ output.content='Preface '+JSON.stringify({summary:'Connection error',references:['LOG-03']});
+ assert.equal(inspectDelegation(trail,spec).validationIssue,'invalid_json');
+ output.content=JSON.stringify({summary:'Connection error',references:['LOG-03'],extra:true});
+ assert.equal(inspectDelegation(trail,spec).validationIssue,'invalid_shape');
+});

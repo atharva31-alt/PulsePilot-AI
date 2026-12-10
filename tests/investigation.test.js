@@ -420,3 +420,32 @@ test('a corrected assessment still rejects fabricated evidence',async()=>{
   error.diagnostics.validationIssue==='unknown_or_conflicting_evidence'&&error.diagnostics.recoveryAttempt.status==='invalid_model_output');
  assert.equal(attempts,2);
 });
+
+test('terminal malformed child can be retried once on the same model with immediate quota',async()=>{
+ const requests=[];
+ const investigate=createInvestigation({async reason(options){
+  requests.push(options);
+  if(requests.length===1)return {state:'delegation_failed',diagnostics:{model,turnTerminal:true,delegationValidationIssue:'invalid_json'}};
+  options.onDelegation({status:'completed',finding:{summary:'Observed connection error.',references:['LOG-03']}});
+  return {state:'completed',model,content:JSON.stringify(recoveryOutput)};
+ }});
+ const result=await investigate('assess',recoveryContext,{timeoutMs:10000,signal:new AbortController().signal,onDelegation:()=>{}});
+ assert.equal(requests.length,2);
+ assert.equal(requests[1].pinnedModel,model);
+ assert.equal(requests[1].immediateQuota,true);
+ assert.equal(requests[1].iterationLimit,2);
+ assert.equal(requests[1].delegation.payload,requests[0].delegation.payload);
+ assert.equal(result.diagnostics.recoveryAttempt.kind,'child_correction');
+});
+
+test('unverified evidence never retries and child correction stops on quota exhaustion',async()=>{
+ for(const issue of ['unknown_evidence','invalid_json']){
+  let calls=0;
+  const investigate=createInvestigation({async reason(){
+   return ++calls===1?{state:'delegation_failed',diagnostics:{model,turnTerminal:true,delegationValidationIssue:issue}}:{state:'quota_unavailable'};
+  }});
+  await assert.rejects(investigate('assess',recoveryContext,{timeoutMs:10000,onDelegation:()=>{}}),error=>
+   error.code==='delegation_failed'&&(issue==='unknown_evidence'||error.diagnostics.recoveryAttempt.status==='quota_unavailable'));
+  assert.equal(calls,issue==='unknown_evidence'?1:2);
+ }
+});

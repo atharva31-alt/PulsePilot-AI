@@ -162,11 +162,51 @@ The update appends a model through TrueForge's provider API and carries forward
 the existing model list and provider URL. The redaction marker tells TrueForge
 to retain the stored key. You can rerun the command without adding duplicates
 or supplying the key. Run one catalog edit at a time because the upstream PUT
-replaces the provider manifest. This operation leaves the memory agent and its
-model binding untouched. If that agent still uses the unavailable model, its
-provider calls may still fail. Keep its existing agent ID and do not rerun the
-memory bootstrap just to switch PulsePilot's investigation model.
+replaces the provider manifest. This operation leaves the memory agent and its model binding untouched.
+If it still uses the former model, migrate it separately using its existing ID.
 [TrueForge v0.188.0 model provider API](https://github.com/truefoundry/trueforge/blob/v0.188.0/packages/trueforge/src/routes/modelProviderRoutes.ts#L82)
+
+### Migrate the existing native memory agent
+
+Deploy the updated `trueforge-server` and PulsePilot images from main. In
+PulsePilot, copy the current `TRUEFORGE_MEMORY_AGENT_ID` and confirm
+`TRUEFORGE_MODEL` is the exact registered target model. SSH into the private
+server and run the following, substituting the existing agent ID. If you use a
+custom model alias, also set `TF_BOOTSTRAP_MODEL_NAME` to the part after
+`google-gemini/` in the PulsePilot setting.
+
+```sh
+railway ssh --service trueforge-server
+```
+
+Inside the remote shell:
+
+```sh
+TF_BOOTSTRAP_MODEL_ID=gemini-3.5-flash-lite \
+TF_BOOTSTRAP_MEMORY_AGENT_ID='PASTE_EXISTING_TRUEFORGE_MEMORY_AGENT_ID' \
+node /app/railway-trueforge-bootstrap.mjs migrate-memory-model
+exit
+```
+
+Confirm the script prints the same agent ID and
+`Memory agent model=google-gemini/gemini-3-5-flash-lite` for the default alias.
+Run one administrative edit at a time. The TrueForge PUT replaces the full
+manifest on the same immutable ID, so the command reads the existing manifest
+and changes only the model name. It does not read or rotate the Zep key,
+recreate the agent, or change the PulsePilot memory ID. The command can be
+rerun without writing if the model already matches.
+[TrueForge v0.188.0 agent update API](https://github.com/truefoundry/trueforge/blob/v0.188.0/packages/trueforge/src/routes/agentRoutes.ts#L200)
+
+In PulsePilot, run the Settings model test and a fresh synthetic Checkout API
+incident. Check Log Detective for a completed child with valid log references.
+A terminal child syntax or schema error can prompt one new native attempt
+within the remaining time budget and immediately available model quota.
+Unknown references and unverified provenance remain rejected. This does not
+bypass sandbox validation or human approval. After approving the synthetic
+change, look for the native memory write receipt. Allow Zep time to index,
+then run another matching incident and check its retrieval. Keep the existing
+`TRUEFORGE_MODEL_RPM_LIMITS` accurate for the new catalog model. If quota is
+unavailable, PulsePilot keeps its existing safe fallback path.
 
 ## 4. Connect PulsePilot and register native approval
 

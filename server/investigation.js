@@ -137,14 +137,31 @@ export function createInvestigation(runtime,{maxTokens=3200}={}){
   };
   let response=await runtime.reason(request);
   const initial={...response.diagnostics,...(prepared?{contextInspection:prepared.inspection}:{})};
+  let recoveryAttempt;
+  if(delegation&&response.state==='delegation_failed'&&initial.turnTerminal&&
+     ['invalid_json','invalid_shape'].includes(initial.delegationValidationIssue)){
+   const retryMs=Math.min(8000,Math.floor((timeoutMs??0)-(performance.now()-started)));
+   const pinnedModel=response.model||initial.model;
+   recoveryAttempt={kind:'child_correction',trigger:initial.delegationValidationIssue,status:'skipped',
+    reason:signal?.aborted?'cancelled':retryMs<4000?'insufficient_time':!pinnedModel?'missing_model':undefined};
+   if(!recoveryAttempt.reason){
+    const retryStarted=performance.now();
+    verifiedChild=undefined;
+    const retry=await runtime.reason({...request,timeoutMs:retryMs,pinnedModel,immediateQuota:true,iterationLimit:2,
+     instructions:request.instructions+' The earlier child reply failed JSON validation. Have the new child follow its own exact summary and references format.'});
+    Object.assign(recoveryAttempt,{status:retry.state,sessionId:retry.sessionId,turnId:retry.turnId,
+     elapsedMs:Math.round(performance.now()-retryStarted),schedulerWaitMs:retry.diagnostics?.schedulerWaitMs,
+     reason:retry.diagnostics?.delegationValidationIssue});
+    if(retry.state==='completed'&&verifiedChild)response=retry;
+   }
+  }
   let validation=response.state==='completed'?parseResponse(response.content,schema):null;
   const originalErrors=validation?.errors;
   const recoverable=originalErrors?.length&&originalErrors.every(issue=>['invalid_json','too_big','too_small','invalid_type'].includes(issue.code));
   const continuation=response.state==='iteration_limit'&&verifiedChild;
   const initialState=response.state;
   const remaining=Math.floor((timeoutMs??0)-(performance.now()-started));
-  let recoveryAttempt;
-  if(stage==='assess'&&(recoverable||continuation)){
+  if(!recoveryAttempt&&stage==='assess'&&(recoverable||continuation)){
    const kind=continuation?'continuation':'correction';
    const retryMs=Math.min(8000,remaining);
    recoveryAttempt={kind,trigger:initialState==='completed'?'invalid_model_output':initialState,status:'skipped',reason:signal?.aborted?'cancelled':retryMs<4000?'insufficient_time':undefined};

@@ -71,13 +71,32 @@ async function configureMemory(){
  console.log('TRUEFORGE_MEMORY_AGENT_ID='+agent.id);
 }
 
+async function migrateMemoryModel(){
+ const id=process.env.TF_BOOTSTRAP_MEMORY_AGENT_ID;
+ if(!id)throw Error('Set TF_BOOTSTRAP_MEMORY_AGENT_ID to the existing PulsePilot memory agent ID');
+ const path='/agents/'+encodeURIComponent(id);
+ const agent=await api(path);
+ if(agent.id!==id||agent.name!==agentName||agent.manifest.config.memory?.enabled!==true)
+  throw Error('The supplied ID is not the existing PulsePilot memory agent');
+ const model='google-gemini/'+modelName;
+ const catalog=await api('/models');
+ if(!catalog.some(item=>item.name===model))throw Error('Register the exact target model alias before migrating the memory agent');
+ if(agent.manifest.model.name!==model){
+  const updated=await api(path,'PUT',{manifest:{...agent.manifest,model:{...agent.manifest.model,name:model}}});
+  if(updated.id!==id||updated.manifest.model.name!==model)throw Error('TrueForge did not confirm the expected memory binding');
+ }
+ console.log('TRUEFORGE_MEMORY_AGENT_ID='+id);
+ console.log('Memory agent model='+model);
+}
+
 try{
  if(!modelId||!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(modelName))
   throw Error('Set TF_BOOTSTRAP_MODEL_ID and, if needed, a lowercase hyphenated TF_BOOTSTRAP_MODEL_NAME');
  switch(process.argv[2]){
   case 'gemini': await configureGemini(); break;
   case 'memory': await configureMemory(); break;
-  default: throw Error('Pass gemini or memory');
+  case 'migrate-memory-model': await migrateMemoryModel(); break;
+  default: throw Error('Pass gemini, memory, or migrate-memory-model');
  }
 }catch(error){
  console.error(error instanceof SyntaxError?'Unexpected TrueForge response':error.message);
