@@ -1,0 +1,8 @@
+{
+  "name": "pulsepilot-hosted-trueforge",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "@truefoundry/trueforge": "0.188.0"
+  }
+}

@@ -10,3 +10,7 @@
 !server/**
 !scripts/
 !scripts/**
+!deploy/
+!deploy/railway/
+!deploy/railway/package.json
+!deploy/railway/package-lock.json

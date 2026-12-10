@@ -8,10 +8,12 @@ const {values:{rotate}}=parseArgs({options:{rotate:{type:'boolean'}}});
 const settings=nativeApprovalSettings();
 if(!settings)throw Error('Enable TRUEFORGE_NATIVE_APPROVAL before registering the connector');
 const origin=new URL(process.env.TRUEFORGE_APPROVAL_MCP_ORIGIN||'http://127.0.0.1:'+(process.env.PORT||5173));
-const cloudOrigin=process.env.PULSE_CLOUD==='true'&&origin.origin==='http://pulsepilot:5174';
+const cloudOrigin=process.env.PULSE_CLOUD==='true'&&origin.protocol==='http:'&&origin.port==='5174'&&(
+ origin.hostname==='pulsepilot'||/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.railway\.internal$/.test(origin.hostname)
+);
 if((!cloudOrigin&&!['127.0.0.1','localhost','[::1]'].includes(origin.hostname))||origin.username||origin.password||origin.pathname!=='/'||
    origin.search||origin.hash||!['http:','https:'].includes(origin.protocol))
- throw Error('The Phase 3 MCP bridge origin must be loopback or the private Compose bridge');
+ throw Error('The Phase 3 MCP bridge origin must be loopback or the private Compose or Railway bridge');
 const transport=createTrueForgeAdapter().approvalTransport;
 try{
  const url=new URL(approvalPath,origin).href;
@@ -30,6 +32,6 @@ try{
  },rotate?'PUT':'POST');
  console.log((rotate?'Rotated credentials for ':'Registered TrueForge connector ')+settings.name);
 }catch{
- console.error('Could not register the connector. Check the TrueForge URL, credentials, loopback allowlist, and whether the connector name already exists.');
+ console.error('Could not register the connector. Check the TrueForge URL, credentials, outbound allowlist, and whether the connector name already exists.');
  process.exitCode=1;
 }

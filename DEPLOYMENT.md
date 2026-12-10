@@ -63,14 +63,16 @@ chmod 600 .env.deploy
 docker run --rm -it caddy:2.10-alpine caddy hash-password
 openssl rand -hex 32
 openssl rand -hex 32
+openssl rand -hex 32
 nano .env.deploy
 ```
 
 Set `DEMO_DOMAIN` to the real DNS hostname without a scheme. Set
 `DEMO_USER` and place the bcrypt result in single quotes as the
 `DEMO_PASSWORD_HASH` value. Use a high-entropy demo password. Use the
-two separate random values for `TRUEFORGE_POSTGRES_PASSWORD` and
-`TRUEFORGE_APPROVAL_MCP_TOKEN`. Keep this file private. Configure provider
+three separate random values for `TRUEFORGE_POSTGRES_PASSWORD`,
+`TRUEFORGE_APPROVAL_MCP_TOKEN`, and `TRUEFORGE_API_KEY`. The last value
+authenticates the controller to the TrueForge server. Keep this file private. Configure provider
 credentials in TrueForge over the SSH tunnel below. Optional model limits and
 timeouts use the same variable names as `.env.example`. The Compose file passes
 only the listed variables into each service. Keep command output from
@@ -177,3 +179,5 @@ Compose continues to start directly as the `node` user with all capabilities
 dropped. Its named volume is initialized from the image's owned data directory.
 If you substitute an existing bind mount, provision its ownership for UID/GID
 1000 on the host first.
+
+For the five-service Railway deployment, use the [Railway guide](RAILWAY.md).

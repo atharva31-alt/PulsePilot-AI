@@ -14,6 +14,7 @@ import {executionMode} from './reporting.js';
 import {createNativeApproval,mountApprovalBridge,nativeApprovalSettings} from './native-approval.js';
 import {createNativeMemory} from './native-memory.js';
 import {createInvestigation} from './investigation.js';
+import {dashboardAuthentication} from './dashboard-auth.js';
 try{process.loadEnvFile();}catch(error){if(error.code!=='ENOENT')throw error;}
 const {values:cli}=parseArgs({options:{port:{type:'string'},host:{type:'string'},strictPort:{type:'boolean'}}});
 const port=Number(cli.port||process.env.PORT||5173);
@@ -23,6 +24,7 @@ mkdirSync('data',{recursive:true});
 const trueforge=createTrueForgeAdapter();
 const nativeSettings=nativeApprovalSettings();
 const cloud=process.env.PULSE_CLOUD==='true';
+const authenticateDashboard=dashboardAuthentication();
 if(nativeSettings&&!cloud&&!['127.0.0.1','localhost','::1'].includes(host))throw Error('Phase 3 requires a loopback PulsePilot host');
 if(process.env.NODE_ENV==='production'&&!existsSync('dist/index.html'))throw Error('Build the frontend before starting production');
 const native=nativeSettings?createNativeApproval(trueforge.approvalTransport,nativeSettings):null;
@@ -40,6 +42,8 @@ const monitoring=createMonitoring(database,{diagnose:reasoning?liveDiagnosis(tru
 const app=express();
 const token=randomUUID();
 app.disable('x-powered-by');
+app.get('/healthz',(_req,res)=>res.sendStatus(200));
+if(authenticateDashboard)app.use(authenticateDashboard);
 app.use(express.json({limit:'16kb'}));
 const bridge=cloud&&nativeSettings?express():null;
 if(bridge){
@@ -48,7 +52,6 @@ if(bridge){
 }
 if(nativeSettings)mountApprovalBridge(bridge||app,nativeSettings,engine.receiveApprovalReceipt);
 const approvalListener=bridge?.listen(5174,host);
-app.get('/healthz',(_req,res)=>res.sendStatus(200));
 
 let windowEnds=0;
 let workRequests=0;
