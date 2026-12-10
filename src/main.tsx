@@ -90,11 +90,12 @@ function App(){
  useEffect(()=>{
   const controller=new AbortController()
   let stream:EventSource
-  fetch('/api/state',{signal:controller.signal}).then(r=>{if(!r.ok)throw Error('Could not reach the simulation server');return r.json()}).then((data:Snapshot)=>{
+  fetch('/api/state',{signal:controller.signal}).then(async r=>{const body=await r.json();if(!r.ok)throw Error(body.error||'Could not reach the simulation server');return body}).then((data:Snapshot)=>{
    if(controller.signal.aborted)return
    setState(data);setToken(data.token||'');setLoadError('')
    stream=new EventSource('/api/events')
    stream.onmessage=e=>{setState(JSON.parse(e.data));setConnected(true)}
+   stream.addEventListener('workspace-expired',()=>{stream?.close();setConnected(false);setRetry(value=>value+1)})
    stream.onerror=()=>setConnected(false)
   }).catch(e=>{if(!controller.signal.aborted)setLoadError(e.message)})
   return ()=>{controller.abort();stream?.close()}
@@ -145,7 +146,7 @@ function App(){
  const pending=state?.incidents.filter(i=>i.status==='awaiting_approval').length||0
  const pick=(records:Incident[],value?:string)=>records.length>0&&<label className="inline muted"><span>Incident</span><select aria-label="Select incident" value={value||''} onChange={e=>go(page[0]+'?id='+e.target.value)}>{!value&&<option value="">Select incident</option>}{records.map(i=><option key={i.id} value={i.id}>{i.title} · {i.id}</option>)}</select></label>
  let content
- if(live)content=<Monitoring key={path} page={page[0]} id={args.get('id')} token={token} go={go}/>
+ if(live)content=<Monitoring key={path} publicMonitorUrls={state?.publicMonitorUrls} page={page[0]} id={args.get('id')} token={token} go={go}/>
  else if(state){
   if(path==='incident')content=selected?<Detail key={selected.id} incident={selected} baseline={state.baseline} go={go} notify={notify}/>:<div className="panel panel-body">Incident unavailable. <button className="text-button" onClick={()=>go('Incidents')}>Return to incidents</button></div>
   else switch(page[0]){
@@ -156,7 +157,7 @@ function App(){
    case 'Sandbox':content=<><div className="view-toolbar">{pick(state.incidents,selected?.id)}</div><Sandbox incident={selected}/></>;break
    case 'Incident Memory':content=<MemoryScreen key={route} state={state} initial={args.get('search')||''}/>;break
    case 'Reports':content=<><div className="view-toolbar">{pick(state.incidents.filter(i=>i.report),report?.id)}</div><Reports incident={report}/></>;break
-   case 'Settings':content=<Settings token={token} nativeApprovalStatus={state.nativeApprovalStatus} nativeSubagentsStatus={state.nativeSubagentsStatus} nativeMemoryStatus={state.nativeMemoryStatus} investigationEnabled={!!state.trueForgeInvestigationEnabled} preferences={preferences} setPreferences={setPreferences} theme={theme} toggleTheme={toggleTheme} reset={()=>setPopover('reset')} guide={()=>setPopover('guide')}/>;break
+   case 'Settings':content=<Settings publicDemo={state.publicDemo} token={token} nativeApprovalStatus={state.nativeApprovalStatus} nativeSubagentsStatus={state.nativeSubagentsStatus} nativeMemoryStatus={state.nativeMemoryStatus} investigationEnabled={!!state.trueForgeInvestigationEnabled} preferences={preferences} setPreferences={setPreferences} theme={theme} toggleTheme={toggleTheme} reset={()=>setPopover('reset')} guide={()=>setPopover('guide')}/>;break
    default:content=<Overview state={state} go={go} open={open}/>
   }
  }
@@ -174,7 +175,7 @@ function App(){
     <div className="top-actions"><button className="command" onClick={()=>{setQuery('');setPopover('command')}} aria-label="Open command palette"><Search size={16}/><span>Search anything…</span><kbd><Command size={11}/> K</kbd></button><span className="top-divider"/>{!live&&<button className="icon-button bell" aria-label="Notifications" onClick={()=>{setPopover('notifications');setSeen(events.length)}}><Bell size={19}/>{events.length>seen&&<i/>}</button>}<button className="icon-button" aria-label="Toggle color theme" onClick={toggleTheme}>{theme==='dark'?<Sun size={19}/>:<Moon size={19}/>}</button>{!live&&<button className="avatar" title="Operator" aria-label="Operator demo guide" onClick={()=>setPopover('guide')}>OP</button>}</div>
    </header>
    <main>
-    <div className="page-head"><div><div className="page-kicker"><span className={'status-dot '+(connected?'':'offline')}/>{connected?'CONNECTED':'CONNECTING'} <span> / </span> {live?'LIVE MONITORING':state?.trueForgeInvestigationEnabled?'TRUEFORGE INVESTIGATION + SIMULATION':state?.modelEnabled?'SIMULATION + OLLAMA BRIEFING':'SIMULATION MODE'}</div><h1>{path==='incident'?'Incident detail':page[0]==='Overview'?'Operations overview':page[0]}</h1><p>{path==='incident'?'Inspect evidence, agent activity, and remediation.':page[2]}</p></div>
+    <div className="page-head"><div><div className="page-kicker"><span className={'status-dot '+(connected?'':'offline')}/>{connected?'CONNECTED':'CONNECTING'} {state?.publicDemo&&<><span> / </span> PUBLIC DEMO</>} <span> / </span> {live?'LIVE MONITORING':state?.trueForgeInvestigationEnabled?'TRUEFORGE INVESTIGATION + SIMULATION':state?.modelEnabled?'SIMULATION + OLLAMA BRIEFING':'SIMULATION MODE'}</div><h1>{path==='incident'?'Incident detail':page[0]==='Overview'?'Operations overview':page[0]}</h1><p>{path==='incident'?'Inspect evidence, agent activity, and remediation.':page[2]}</p></div>
      <div className="header-actions">{path==='incident'&&<button className="button secondary" onClick={()=>go('Incidents')}><ChevronLeft size={16}/>Incidents</button>}{!live&&<button className="button primary launch" onClick={showLaunch} disabled={!state}><Zap size={17}/>Simulate Incident</button>}</div>
     </div>
     {loadError?<div className="panel panel-body"><p role="alert">{loadError}</p><button className="button secondary" onClick={()=>setRetry(retry+1)}>Reconnect</button></div>:!state?<div className="skeletons" aria-label="Loading dashboard"><div/><div/><div/></div>:<motion.div className="page-content" key={path} initial={reduced?false:{opacity:.75,y:4}} animate={{opacity:1,y:0}} transition={{duration:.16}}>{content}</motion.div>}

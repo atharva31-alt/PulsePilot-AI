@@ -15,13 +15,15 @@ import {createNativeApproval,mountApprovalBridge,nativeApprovalSettings} from '.
 import {createNativeMemory} from './native-memory.js';
 import {createInvestigation} from './investigation.js';
 import {dashboardAuthentication} from './dashboard-auth.js';
+import {createPublicDemo,publicDemoConfig} from './public-demo.js';
 try{process.loadEnvFile();}catch(error){if(error.code!=='ENOENT')throw error;}
 const {values:cli}=parseArgs({options:{port:{type:'string'},host:{type:'string'},strictPort:{type:'boolean'}}});
 const port=Number(cli.port||process.env.PORT||5173);
 const host=cli.host||process.env.HOST||'127.0.0.1';
 const database=process.env.PULSE_DB||'data/pulsepilot.sqlite';
 mkdirSync('data',{recursive:true});
-const trueforge=createTrueForgeAdapter();
+const publicConfig=publicDemoConfig(process.env);
+const trueforge=createTrueForgeAdapter(publicConfig?{...process.env,TRUEFORGE_MODEL_RPM_LIMITS:JSON.stringify(publicConfig.modelLimits)}:process.env);
 const nativeSettings=nativeApprovalSettings();
 const cloud=process.env.PULSE_CLOUD==='true';
 const authenticateDashboard=dashboardAuthentication();
@@ -35,28 +37,42 @@ const stageTimeouts=Object.fromEntries(['plan','assess','conclude','report'].fla
  const value=process.env[`TRUEFORGE_${stage.toUpperCase()}_TIMEOUT_MS`];
  return reasoning&&value?[[stage,timeoutSetting.parse(value)]]:[];
 }));
-const engine=createEngine(database,650,localNarrator(process.env.OLLAMA_MODEL),reasoning,{
+const budgetOptions={
  callMs,stageTimeouts,memoryWriteTimeoutMs:reasoning&&process.env.TRUEFORGE_MEMORY_AGENT_ID?.trim()?timeoutSetting.parse(process.env.TRUEFORGE_MEMORY_WRITE_TIMEOUT_MS??20000):undefined,memorySearchTimeoutMs:reasoning&&process.env.TRUEFORGE_MEMORY_AGENT_ID?.trim()?timeoutSetting.parse(process.env.TRUEFORGE_MEMORY_SEARCH_TIMEOUT_MS??20000):undefined,nativeSubagents:!!reasoning&&process.env.TRUEFORGE_NATIVE_SUBAGENTS==='true',modelPlanning:process.env.TRUEFORGE_MODEL_PLANNING==='true'
-},native,reasoning?createNativeMemory(trueforge.approvalTransport,process.env.TRUEFORGE_MEMORY_AGENT_ID?.trim()):null);
-const monitoring=createMonitoring(database,{diagnose:reasoning?liveDiagnosis(trueforge):undefined});
+};
+const admin=publicConfig?null:{
+ token:randomUUID(),
+ engine:createEngine(database,650,localNarrator(process.env.OLLAMA_MODEL),reasoning,budgetOptions,native,
+  reasoning?createNativeMemory(trueforge.approvalTransport,process.env.TRUEFORGE_MEMORY_AGENT_ID?.trim()):null),
+ monitoring:createMonitoring(database,{diagnose:reasoning?liveDiagnosis(trueforge):undefined})
+};
+const demo=publicConfig&&createPublicDemo(publicConfig,({allowed,check})=>({
+ engine:createEngine(':memory:',650,null,reasoning,{...budgetOptions},native),
+ monitoring:createMonitoring(':memory:',{allowUrl:allowed,check,maxServices:2,minInterval:300,manualCooldownMs:60000})
+}));
 const app=express();
-const token=randomUUID();
 app.disable('x-powered-by');
 app.get('/healthz',(_req,res)=>res.sendStatus(200));
-if(authenticateDashboard)app.use(authenticateDashboard);
-app.use(express.json({limit:'16kb'}));
+if(demo)app.use((req,res,next)=>{
+ res.set({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Referrer-Policy':'no-referrer'});
+ if(req.get('X-Forwarded-Proto')!=='https')return res.sendStatus(403);
+ res.set('Strict-Transport-Security','max-age=31536000');
+ next();
+});
+else if(authenticateDashboard)app.use(authenticateDashboard);
 const bridge=cloud&&nativeSettings?express():null;
 if(bridge){
  bridge.disable('x-powered-by');
  bridge.use(express.json({limit:'16kb'}));
 }
-if(nativeSettings)mountApprovalBridge(bridge||app,nativeSettings,engine.receiveApprovalReceipt);
+if(!bridge&&nativeSettings)app.use('/mcp',express.json({limit:'16kb'}));
+if(nativeSettings)mountApprovalBridge(bridge||app,nativeSettings,(demo||admin?.engine).receiveApprovalReceipt);
 const approvalListener=bridge?.listen(5174,host);
 
 let windowEnds=0;
 let workRequests=0;
 let streams=0;
-if(cloud)app.use('/api',(req,res,next)=>{
+if(cloud&&!demo)app.use('/api',(req,res,next)=>{
  const expensive=req.method==='POST'||req.path==='/trueforge/status';
  if(!expensive)return next();
  const now=Date.now();
@@ -65,11 +81,15 @@ if(cloud)app.use('/api',(req,res,next)=>{
  workRequests++;
  next();
 });
+if(demo)app.use('/api',demo.middleware);
+else app.use('/api',(_req,res,next)=>{res.locals.workspace=admin;next();});
+app.use('/api',express.json({limit:'16kb'}));
 app.use('/api',(req,res,next)=>{
  res.set('Cache-Control','no-store');
- if(req.method==='POST'&&(req.get('X-Pulse-Token')!==token||!req.is('application/json')))return res.status(403).json({error:'Invalid simulation session'});
+ if(req.method==='POST'&&(req.get('X-Pulse-Token')!==res.locals.workspace.token||!req.is('application/json')))return res.status(403).json({error:'Invalid simulation session'});
  next();
 });
+if(!demo){
 app.post('/api/trueforge/approval-check',async(req,res)=>{
  if(!z.strictObject({}).safeParse(req.body).success)return res.status(400).json({error:'The connector check takes no input'});
  res.json(native?await native.check():{state:'disabled',message:'Native approval is disabled.',checkedAt:new Date().toISOString()});
@@ -79,15 +99,20 @@ app.post('/api/trueforge/test',async(req,res)=>{
  if(!z.strictObject({}).safeParse(req.body).success)return res.status(400).json({error:'The runtime test takes no input'});
  res.json(await trueforge.test());
 });
-app.get('/api/state',(_req,res)=>res.json({...engine.snapshot(),token}));
+}
+const snapshot=workspace=>({...workspace.engine.snapshot(),...(demo?{publicDemo:true,publicMonitorUrls:[...publicConfig.targets]}:{})});
+app.get('/api/state',(_req,res)=>res.json({...snapshot(res.locals.workspace),token:res.locals.workspace.token}));
 app.get('/api/events',(req,res)=>{
- if(cloud&&streams>=16)return res.set('Retry-After','15').sendStatus(429);
+ const workspace=res.locals.workspace;
+ const {engine}=workspace;
+ if(cloud&&(streams>=16||(demo&&workspace.streams.size>=2)))return res.set('Retry-After','15').sendStatus(429);
+ if(demo)workspace.streams.add(res);
  streams++;
  res.set({'Content-Type':'text/event-stream','Connection':'keep-alive','X-Accel-Buffering':'no'});res.flushHeaders();
- const send=()=>res.write('data: '+JSON.stringify(engine.snapshot())+'\n\n');
- const keep=setInterval(()=>res.write(': heartbeat\n\n'),15000);
+ const send=()=>{if(res.writableEnded)return;if(res.writableNeedDrain){res.destroy();return;}res.write('data: '+JSON.stringify(snapshot(workspace))+'\n\n');};
+ const keep=setInterval(()=>{if(!res.writableEnded&&!res.writableNeedDrain)res.write(': heartbeat\n\n');},15000);
  engine.events.on('change',send);send();
- res.on('close',()=>{streams--;clearInterval(keep);engine.events.off('change',send);});
+ res.on('close',()=>{streams--;workspace.streams?.delete(res);clearInterval(keep);engine.events.off('change',send);});
 });
 const launch=z.object({scenario:z.enum(scenarios.map(s=>s.id)),speed:z.number().min(.05).max(30),failure:z.enum(['none','tool','sandbox','candidate','remediation']),timeout:z.number().int().min(1).max(3600),approvalMode:z.enum(['native','local']).optional()}).strict();
 const decision=z.object({action:z.enum(['approve','reject','modify']),proposalId:z.uuid(),approvalId:z.string().min(1).max(128).optional(),note:z.string().max(500).optional()}).strict();
@@ -95,26 +120,31 @@ function mutation(schema,handler){
  return async(req,res)=>{
   const parsed=schema.safeParse(req.body);
   if(!parsed.success)return res.status(400).json({error:'Invalid request',details:parsed.error.issues});
-  try{res.json(await handler(req,parsed.data));}catch(error){res.status(409).json({error:error.message});}
+  try{res.json(await handler(req,parsed.data,res.locals.workspace));}catch(error){if(error.status===429)res.set('Retry-After','60');res.status(error.status===429?429:409).json({error:error.message});}
  };
 }
 app.get('/api/monitoring/incidents/:id/report',(req,res)=>{
- const incident=monitoring.incident(req.params.id);
+ const incident=res.locals.workspace.monitoring.incident(req.params.id);
  if(!incident)return res.status(404).json({error:'Monitoring incident not found'});
  res.attachment(incident.id+'.json').json({source:'live_http_monitoring',...incident});
 });
-app.get('/api/monitoring',(_req,res)=>res.json(monitoring.snapshot()));
-app.post('/api/monitoring',mutation(serviceInput,async(_req,input)=>{
+app.get('/api/monitoring',(_req,res)=>res.json(res.locals.workspace.monitoring.snapshot()));
+app.post('/api/monitoring',mutation(serviceInput,async(_req,input,{monitoring})=>{
  const service=monitoring.add(input);
  try{await monitoring.run(service.id);}catch{}
  return {...service,...monitoring.snapshot().services.find(item=>item.id===service.id)};
 }));
-app.post('/api/monitoring/:id',mutation(serviceAction,(req,input)=>monitoring.action(req.params.id,input)));
-app.post('/api/incidents',mutation(launch,(_req,data)=>({id:engine.create(data).id})));
-app.post('/api/incidents/:id/approval',mutation(decision,(req,data)=>engine.decide(req.params.id,data)));
-app.post('/api/reset',mutation(z.object({}).strict(),()=>{engine.reset();return {ok:true};}));
+app.post('/api/monitoring/:id',mutation(serviceAction,(req,input,{monitoring})=>monitoring.action(req.params.id,input)));
+app.post('/api/incidents',mutation(launch,(_req,data,workspace)=>{
+ if(demo)demo.admitIncident(workspace);
+ const incident=workspace.engine.create(demo?{...data,speed:Math.min(data.speed,1),timeout:Math.min(data.timeout,180)}:data);
+ if(demo)workspace.incidents++;
+ return {id:incident.id};
+}));
+app.post('/api/incidents/:id/approval',mutation(decision,(req,data,{engine})=>engine.decide(req.params.id,data)));
+if(!demo)app.post('/api/reset',mutation(z.object({}).strict(),(_req,_data,{engine})=>{engine.reset();return {ok:true};}));
 app.get('/api/incidents/:id/report/:format',(req,res)=>{
- const report=engine.get(req.params.id)?.report;
+ const report=res.locals.workspace.engine.get(req.params.id)?.report;
  if(!report)return res.status(404).json({error:'No report available'});
  if(req.params.format==='json'){res.attachment(report.id+'.json').json(report);return;}
  if(req.params.format!=='pdf')return res.sendStatus(404);
@@ -196,8 +226,8 @@ const listener=app.listen(port,host,()=>console.log(`PulsePilot AI running at ht
 for(const signal of ['SIGINT','SIGTERM'])process.once(signal,async()=>{
  listener.close();
  approvalListener?.close();
- await monitoring.close();
- engine.close();
+ if(demo)await demo.close();
+ else{await admin.monitoring.close();admin.engine.close();}
  listener.closeAllConnections();
  approvalListener?.closeAllConnections();
 });

@@ -119,7 +119,7 @@ export function requestHeaders(url,address,signal,transport=url.protocol==='http
  });
 }
 
-export async function checkWebsite(service,{resolve=resolvePublic,request=requestHeaders,signal:parent}={}){
+export async function checkWebsite(service,{resolve=resolvePublic,request=requestHeaders,signal:parent,allowUrl=()=>true}={}){
  const start=performance.now();
  const timeout=AbortSignal.timeout(service.timeoutMs);
  const signal=parent?AbortSignal.any([timeout,parent]):timeout;
@@ -130,6 +130,7 @@ export async function checkWebsite(service,{resolve=resolvePublic,request=reques
   let url=monitorUrl(service.url);
   for(let redirects=0;;redirects++){
    signal.throwIfAborted();
+   if(!allowUrl(url))throw failure('blocked_destination');
    const host=hostname(url);
    status=undefined;
    diagnostics.phase='dns';

@@ -67,7 +67,7 @@ function Incidents({incidents}:{incidents:Incident[]}){
  </details>)}</div></Panel>
 }
 
-export function Monitoring({page,token,go,id}:{page:string,token:string,go:(path:string)=>void,id:string|null}){
+export function Monitoring({publicMonitorUrls,page,token,go,id}:{publicMonitorUrls?:string[],page:string,token:string,go:(path:string)=>void,id:string|null}){
  const [data,setData]=useState<State>()
  const [error,setError]=useState('')
  const [notice,setNotice]=useState('')
@@ -142,6 +142,7 @@ export function Monitoring({page,token,go,id}:{page:string,token:string,go:(path
   ['Observed uptime',percentage(successful,checked)]
  ]
  return <>
+ {page==='Connected Services'&&publicMonitorUrls&&<div className="annotation"><span>{publicMonitorUrls.length?'Public monitoring checks only these URLs, at intervals of at least five minutes.':'Public monitoring targets are not configured.'}</span>{publicMonitorUrls.map(url=><code key={url}>{url}</code>)}</div>}
  {error&&<p role="alert">{error}</p>}{notice&&<div role="status" className="annotation">{notice}</div>}
  {page==='Live Overview'&&<>
   <div className="stat-grid">{metrics.map(([label,value])=><article key={label} className="stat panel"><div className="stat-top">{label}</div><strong>{value}</strong></article>)}</div>

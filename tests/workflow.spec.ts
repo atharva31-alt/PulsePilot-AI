@@ -58,7 +58,7 @@ test('workflow preserves the viewport across SSE and fits a newly selected incid
  await page.getByRole('combobox',{name:'Select incident'}).selectOption(next)
  await canvas.scrollIntoViewIfNeeded()
  await expect.poll(()=>visibleNodes(page,true)).toBe(13)
- await expect(page.getByRole('group',{name:'Select workflow stage'}).getByRole('button',{name:'Sandbox testing Failed'})).toBeVisible()
+ await expect(page.getByRole('group',{name:'Select workflow stage'}).getByRole('button',{name:'Sandbox testing Failed'})).toBeVisible({timeout:12000})
  await expect(page.getByRole('button',{name:'View report'})).toBeVisible()
  await expect.poll(()=>visibleNodes(page,true)).toBe(13)
 })

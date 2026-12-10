@@ -338,3 +338,65 @@ configuration APIs with fixture keys. Actual Gemini responses, Zep Cloud
 retrieval, Railway routing and the trial resource ceiling require the acceptance
 checks above. The full Railway image and deployment were not exercised in this
 local run.
+
+## Anonymous public demo
+
+The demo is opt-in and uses the existing four Railway services. On the
+**PulsePilot-AI** service, keep `PORT=8080`, `PULSE_CLOUD=true`, the existing
+`PULSE_DB` and volume, all TrueForge settings, and the existing dashboard
+credentials. Set these variables and redeploy PulsePilot:
+
+| Variable | Value |
+| --- | --- |
+| `PULSE_PUBLIC_DEMO` | `true` |
+| `PULSE_PUBLIC_ORIGIN` | The exact public HTTPS origin, such as `https://your-demo.up.railway.app`, without a trailing slash |
+| `PULSE_PUBLIC_MODEL_RPM` | Optional, defaults to `12`; accepts `1`–`12`. Lower existing per-model and wildcard limits still apply. A ceiling below the delegation reservation can trigger deterministic fallback. |
+| `PULSE_PUBLIC_MONITOR_URLS` | Optional comma-separated list of up to eight exact HTTPS URLs without query strings. Leave empty to disable adding public monitoring targets. |
+
+The public domain must target port 8080. Do not add a public domain or TCP
+proxy for TrueForge, PostgreSQL, Redis or the MCP listener on port 5174.
+Keep the existing private MCP hostname, bearer token and connector. Do not
+proxy TCP port 5174 through the public dashboard.
+
+Open the public HTTPS URL in two independent browser profiles. Both should
+enter without a Basic Auth prompt and show the Public demo indicator. Start
+an incident in one profile. Confirm that its workflow, approval and exports
+appear only there. Verify that the resolved incident appears in that
+profile's memory and that the other profile cannot open its JSON or PDF
+report even using the exact URL. With TrueForge available and sufficient
+quota, verify the native child finding and gated approval receipt in the
+first profile. With an approved public URL configured, add it in one profile
+and confirm that the other sees no monitoring service; an arbitrary URL
+should be refused. All remediation remains synthetic.
+
+Public workspaces use in-memory SQLite with 10-minute idle and 30-minute
+absolute expiry. Redeploys and restarts discard those workspaces. Use one
+PulsePilot replica: cookies, concurrency limits and workspaces are
+process-local. Admission and usage are bounded by 24 workspaces, 20 new
+workspaces/minute, 60 API requests/minute per workspace and 300 globally,
+15 mutations/minute per workspace and 90 globally, 30 PDF exports/minute,
+one active incident and five total per workspace, four active incidents
+and 12 launches per ten minutes globally, and two SSE streams per
+workspace and 16 globally. Traffic can exhaust the shared limits and
+temporarily prevent new visitors from starting. These are application
+limits; they do not replace network-layer traffic protection. Public
+monitoring allows two services per workspace, intervals of at least five
+minutes, one manual check per service per minute, and two simultaneous
+checks and 20 checks per minute globally. Every redirect must match the
+same operator allowlist and pass the existing DNS and address checks.
+Monitoring checks are HTTP-only in public mode, with no model diagnosis.
+
+The registered Zep memory agent uses a shared scope. Anonymous requests
+use workspace-only SQLite memory and never read or write that shared
+scope. Native reasoning, delegation and approval keep their existing
+private TrueForge connection; the provider still processes synthetic
+incident context and TrueForge retains its own runtime records under the
+existing deployment policies. Keep provider rate limits at or below your
+account allowance. Workspaces can fall back under quota or runtime
+failures, and native approvals fail closed. The public service has no
+operator endpoints or access to the administrator SQLite file.
+
+To roll back, set `PULSE_PUBLIC_DEMO=false` (or remove it) and redeploy
+PulsePilot. The same origin prompts for Basic Auth again and the
+existing persistent operator database and native Zep configuration return
+to use. The other three Railway services require no changes.

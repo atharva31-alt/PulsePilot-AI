@@ -590,5 +590,5 @@ export function createEngine(path=':memory:', baseDelay=650,narrate=null,reason=
    save(i);
   }else reconcileTerminalStages(i);
  }
- return {create,decide,receiveApprovalReceipt,snapshot,reset,events,get:id=>state.get(id),close(){for(const run of modelRuns.values())run.abort();modelRuns.clear();for(const timer of timers.values())clearTimeout(timer);timers.clear();state.clear();db.close();}};
+ return {create,decide,receiveApprovalReceipt,snapshot,reset,events,hasActiveIncident:()=>modelRuns.size>0||[...state.values()].some(i=>!finished.includes(i.status)),get:id=>state.get(id),close(){for(const run of modelRuns.values())run.abort();modelRuns.clear();for(const timer of timers.values())clearTimeout(timer);timers.clear();state.clear();db.close();}};
 }

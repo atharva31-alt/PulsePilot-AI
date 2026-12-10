@@ -128,7 +128,7 @@ export function createNativeApproval(transport,settings,{pollMs=300}={}){
    ({data:{id:sessionId}}=await transport.request('/sessions',envelope,signal,{
    agent:{spec:{
     model:{name:model},instructions:'Call authorize_synthetic_remediation exactly once with the supplied operation_id. Do not change it. This is an authorization handoff for a synthetic simulation.',
-    config:{sandbox:{enabled:false},web_search:{enabled:false},dynamic_sub_agents:{enabled:false},ask_user_questions:{enabled:false},generative_ui:{enabled:false},iteration_limit:3},
+    config:{memory:{enabled:false},sandbox:{enabled:false},web_search:{enabled:false},dynamic_sub_agents:{enabled:false},ask_user_questions:{enabled:false},generative_ui:{enabled:false},iteration_limit:3},
     mcp_servers:[{name,preload:true,enable_tools:[approvalTool],require_approval_for_tools:[approvalTool]}],skills:[]
    }},metadata:{source:'pulsepilot-ai',purpose:'native-remediation-approval'}
   }));

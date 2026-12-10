@@ -17,7 +17,7 @@ export const serviceAction=z.discriminatedUnion('action',[
  z.strictObject({action:z.enum(['pause','resume','check','remove'])})
 ]);
 
-export function createMonitoring(path,{check=checkWebsite,diagnose,clock=Date.now,auto=true}={}){
+export function createMonitoring(path,{check=checkWebsite,diagnose,clock=Date.now,auto=true,maxServices=50,minInterval=30,manualCooldownMs=10000,allowUrl=()=>true}={}){
  const db=new DatabaseSync(path);
  db.exec(`PRAGMA journal_mode=WAL;
  CREATE TABLE IF NOT EXISTS monitored_services(id TEXT PRIMARY KEY,data TEXT NOT NULL);
@@ -37,10 +37,15 @@ export function createMonitoring(path,{check=checkWebsite,diagnose,clock=Date.no
   if(!row)throw Error('Service not found');
   return JSON.parse(row.data);
  };
+ function validated(input){
+  const service=serviceInput.parse(input);
+  const url=monitorUrl(service.url);
+  if(!allowUrl(url))throw Error('This URL is not available to monitor in the public demo');
+  return {...service,url:url.href,interval:Math.max(minInterval,service.interval)};
+ }
  function add(input){
-  if(read('monitored_services').length>=50)throw Error('The workspace supports up to 50 monitored services');
-  const s={...serviceInput.parse(input),id:randomUUID(),paused:false,nextAt:clock(),failures:0,checks:0,successes:0,responseTotal:0};
-  s.url=monitorUrl(s.url).href;
+  if(read('monitored_services').length>=maxServices)throw Error('The workspace supports up to '+maxServices+' monitored services');
+  const s={...validated(input),id:randomUUID(),paused:false,nextAt:clock(),failures:0,checks:0,successes:0,responseTotal:0};
   putService(s);
   return s;
  }
@@ -49,7 +54,7 @@ export function createMonitoring(path,{check=checkWebsite,diagnose,clock=Date.no
   if(active.has(id))return active.get(id);
   if(active.size>=3)throw Error('Monitoring is busy. Try again shortly.');
   const s=find(id);
-  if(s.lastStart!==undefined&&clock()-s.lastStart<10000)throw Error('Wait 10 seconds between checks');
+  if(s.lastStart!==undefined&&clock()-s.lastStart<manualCooldownMs)throw Error('Wait '+manualCooldownMs/1000+' seconds between checks');
   s.lastStart=clock();
   s.nextAt=s.lastStart+s.interval*1000;
   putService(s);
@@ -120,8 +125,8 @@ export function createMonitoring(path,{check=checkWebsite,diagnose,clock=Date.no
    return {removed:true};
   }
   if(action==='edit'){
-   const next=serviceInput.parse(service);
-   const url=monitorUrl(next.url).href;
+   const next=validated(service);
+   const url=next.url;
    // A monitored endpoint is the identity of its historical measurements.
    if(url!==s.url)throw Error('Register a new service to monitor a different URL');
    Object.assign(s,next,{url,nextAt:clock()+next.interval*1000});

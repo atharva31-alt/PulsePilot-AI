@@ -237,7 +237,7 @@ export function createTrueForgeAdapter(env=process.env,{pollMs=500}={}){
      instructions:reasoning?.instructions||'This is a connectivity test. Return the requested text exactly.',
      ...(reasoning?{response_format:responseFormat}:{}),
      config:{
-      sandbox:{enabled:false},web_search:{enabled:false},dynamic_sub_agents:{enabled:!!delegation},
+      memory:{enabled:false},sandbox:{enabled:false},web_search:{enabled:false},dynamic_sub_agents:{enabled:!!delegation},
       ...(reasoning?.contextInspection?{context_management:{compaction:{enabled:true},large_tool_response:{enabled:false}}}:{}),
       ask_user_questions:{enabled:false},generative_ui:{enabled:false},iteration_limit:iterations
      },
