@@ -134,6 +134,40 @@ redeploy TrueForge. The configured keys are persisted by TrueForge in PostgreSQL
 Restrict access to the database and backups. Keep the same memory agent ID when
 redeploying so it retains its native scope. [Existing memory verification procedure](TRUEFORGE_INTEGRATION.md#configure-the-dedicated-agent)
 
+### Switch Gemini models on an existing deployment
+
+Redeploy `trueforge-server` with the updated image. Keep the existing private
+runtime and wait for its health check. From your linked Railway CLI session:
+
+```sh
+railway ssh --service trueforge-server
+```
+
+In the remote shell:
+
+```sh
+TF_BOOTSTRAP_MODEL_ID=gemini-3.5-flash-lite node /app/railway-trueforge-bootstrap.mjs gemini
+exit
+```
+
+For a new catalog entry, the script prints
+`TRUEFORGE_MODEL=google-gemini/gemini-3-5-flash-lite`. If the same model ID is
+already registered under another alias, it prints that alias instead. Copy
+the exact value into **pulsepilot-ai → Variables → TRUEFORGE_MODEL** and
+redeploy PulsePilot. Replace any stale model entries in
+`TRUEFORGE_FALLBACK_MODELS` or `TRUEFORGE_MODEL_RPM_LIMITS` as appropriate for
+your provider quota. Run the model test in PulsePilot Settings.
+
+The update appends a model through TrueForge's provider API and carries forward
+the existing model list and provider URL. The redaction marker tells TrueForge
+to retain the stored key. You can rerun the command without adding duplicates
+or supplying the key. Run one catalog edit at a time because the upstream PUT
+replaces the provider manifest. This operation leaves the memory agent and its
+model binding untouched. If that agent still uses the unavailable model, its
+provider calls may still fail. Keep its existing agent ID and do not rerun the
+memory bootstrap just to switch PulsePilot's investigation model.
+[TrueForge v0.188.0 model provider API](https://github.com/truefoundry/trueforge/blob/v0.188.0/packages/trueforge/src/routes/modelProviderRoutes.ts#L82)
+
 ## 4. Connect PulsePilot and register native approval
 
 In **pulsepilot-ai → Variables**, keep the current port and volume settings and

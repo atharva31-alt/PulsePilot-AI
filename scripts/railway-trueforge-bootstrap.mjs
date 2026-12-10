@@ -21,8 +21,21 @@ async function configureGemini(){
  const providers=await api('/settings/model-providers');
  const existing=providers.find(provider=>provider.name==='google-gemini');
  if(existing){
-  if(!existing.manifest.models.some(model=>model.name===modelName&&model.model_id===modelId))
-   throw Error('Gemini provider already exists with different models. Update its model list through TrueForge administration.');
+  const {manifest}=existing;
+  if(manifest.type!=='google-gemini'||!Array.isArray(manifest.models))
+   throw Error('Unexpected Gemini provider manifest');
+  const byName=manifest.models.find(model=>model.name===modelName);
+  if(byName&&byName.model_id!==modelId)
+   throw Error('Gemini model alias already belongs to a different model ID. Set a distinct TF_BOOTSTRAP_MODEL_NAME.');
+  const registered=manifest.models.find(model=>model.model_id===modelId);
+  if(registered){
+   console.log('TRUEFORGE_MODEL=google-gemini/'+registered.name);
+   return;
+  }
+  // TrueForge v0.188.0 resolves this mask to the stored credential inside its PUT transaction.
+  await api('/settings/model-providers','PUT',{manifest:{
+   ...manifest,auth:{api_key:'***REDACTED***'},models:[...manifest.models,{name:modelName,model_id:modelId,properties:{}}]
+  }});
  }else{
   const key=process.env.TF_BOOTSTRAP_GEMINI_KEY;
   if(!key)throw Error('Set TF_BOOTSTRAP_GEMINI_KEY on the private TrueForge server');
