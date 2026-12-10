@@ -3,7 +3,7 @@ WORKDIR /app
 COPY . .
 RUN npm ci && npm run build && npm prune --omit=dev \
     && install -d -o node -g node /release/data \
-    && mv node_modules dist package.json server shared scripts /release/
+    && mv node_modules dist package.json server scripts /release/
 
 FROM node:24-bookworm-slim
 WORKDIR /app
