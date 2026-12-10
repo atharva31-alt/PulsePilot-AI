@@ -2,7 +2,7 @@
 FROM node:24-bookworm-slim AS build
 WORKDIR /app
 COPY . .
-RUN --mount=type=cache,target=/root/.npm \
+RUN --mount=type=cache,id=pulsepilot-npm,target=/root/.npm \
     npm ci && npm run build && npm prune --omit=dev \
     && install -d -o node -g node /release/data \
     && mv node_modules dist package.json server shared scripts /release/
