@@ -180,4 +180,4 @@ dropped. Its named volume is initialized from the image's owned data directory.
 If you substitute an existing bind mount, provision its ownership for UID/GID
 1000 on the host first.
 
-For the five-service Railway deployment, use the [Railway guide](RAILWAY.md).
+For the four-service Railway deployment, use the [Railway guide](RAILWAY.md).

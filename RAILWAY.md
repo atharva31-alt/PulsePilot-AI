@@ -1,15 +1,14 @@
 # PulsePilot and TrueForge on Railway
 
-Use five services in one Railway project and environment. Keep one replica of
-each service. Keep the existing PulsePilot and database volumes attached.
+Use the four existing services in one Railway project and environment. Keep one
+replica of each service and leave the existing database volumes attached.
 
 | Service name used below | Network access | Persistent storage |
 | --- | --- | --- |
 | `pulsepilot-ai` | Dashboard HTTPS on port 8080 after authentication is verified. Private MCP on 5174. | Existing volume at `/app/data` |
 | `Postgres` | Private PostgreSQL template, port 5432 | Existing template volume |
 | `Redis` | Private password-protected Redis template, port 6379 | Existing template volume |
-| `trueforge-server` | Private HTTP, port 8790 | PostgreSQL |
-| `trueforge-controller` | Private outbound connections | PostgreSQL |
+| `trueforge-server` | Private HTTP, port 8790. Server and controller in one container. | PostgreSQL |
 
 Adjust the service names in Railway references if your existing services use
 different names. Never enable a public domain or TCP proxy for TrueForge,
@@ -38,24 +37,23 @@ if the database service specifies it.
 The TrueForge server uses Redis for distributed executor peering, including turn
 cancellation. Use Redis 7 or a compatible newer Redis release and the template's
 authenticated private URL. The controller uses PostgreSQL and calls the server
-over private HTTP. It needs no Redis URL. [Upstream v0.188.0 Compose](https://github.com/truefoundry/trueforge/blob/v0.188.0/docker-compose.yml) · [Runtime configuration](https://github.com/truefoundry/trueforge/blob/v0.188.0/packages/trueforge/src/config.ts) · [Controller entry point](https://github.com/truefoundry/trueforge/blob/v0.188.0/packages/trueforge/src/controller-main.ts) · [Railway private networking](https://docs.railway.com/guides/private-networking)
+over container loopback. TrueForge standalone mode uses SQLite and omits Redis,
+so this deployment keeps `STANDALONE=false` and runs the two upstream distributed
+entry points under one supervisor. [Upstream v0.188.0 Compose](https://github.com/truefoundry/trueforge/blob/v0.188.0/docker-compose.yml) · [Runtime configuration](https://github.com/truefoundry/trueforge/blob/v0.188.0/packages/trueforge/src/config.ts) · [Controller entry point](https://github.com/truefoundry/trueforge/blob/v0.188.0/packages/trueforge/src/controller-main.ts) · [Railway private networking](https://docs.railway.com/guides/private-networking)
 
-## 2. Create the two TrueForge services
+## 2. Update the existing TrueForge service
 
-In Railway, create two GitHub services from `atharva31-alt/PulsePilot-AI` on
-`main`. Use the repository root as the build context. Set
-`RAILWAY_DOCKERFILE_PATH=deploy/railway/trueforge.Dockerfile` on both services.
-The official registry returned no manifest for the pinned release tags
-after anonymous registry authentication. The Dockerfile therefore builds the published
-`@truefoundry/trueforge@0.188.0` npm release using its committed lockfile.
-It compiles the native dependency in the build stage and runs the release as
-the non-root `node` user. The existing Compose build is independent of this
-Dockerfile. [Official npm release](https://www.npmjs.com/package/@truefoundry/trueforge/v/0.188.0) · [Upstream npm Dockerfile](https://github.com/truefoundry/trueforge/blob/v0.188.0/Dockerfile.npm)
+In `trueforge-server`, keep the GitHub source on `main`, with the repository
+root as the build context and one replica. Keep
+`RAILWAY_DOCKERFILE_PATH=deploy/railway/trueforge.Dockerfile`. Before switching,
+stop any separately deployed controller for this PostgreSQL database. Avoid
+overlapping combined deployments of this service. For future upgrades, stop
+the old TrueForge deployment before redeploying, without deleting the service
+or any database volume. Expect brief TrueForge downtime during the switch.
 
-In **trueforge-server → Variables**, create `TRUEFORGE_API_KEY` as a
-cryptographically random service secret. It is required in distributed mode
-and authenticates controller calls. Keep it separate from Gemini, Zep and the
-PulsePilot approval token. Then set:
+Set or confirm these variables on **trueforge-server**. Keep the existing
+`TRUEFORGE_API_KEY`, which the controller inherits to authenticate its
+loopback calls. Keep the existing provider credentials in PostgreSQL.
 
 ```dotenv
 RAILWAY_DOCKERFILE_PATH=deploy/railway/trueforge.Dockerfile
@@ -64,36 +62,42 @@ HOST=::
 PORT=8790
 DATABASE_URL=${{Postgres.DATABASE_URL}}
 REDIS_URL=${{Redis.REDIS_URL}}
-DATABASE_POOL_MAX=5
+DATABASE_POOL_MAX=3
 NETWORK_POLICY_ENABLED=true
 OUTBOUND_URL_ALLOWED_HOSTS=["${{pulsepilot-ai.RAILWAY_PRIVATE_DOMAIN}}"]
+TF_INTERNAL_PORT=18790
+TF_SERVER_HEAP_MB=448
+TF_CONTROLLER_HEAP_MB=128
+GRACEFUL_TIMEOUT_SECONDS=30
+RAILWAY_DEPLOYMENT_DRAINING_SECONDS=35
+RAILWAY_DEPLOYMENT_OVERLAP_SECONDS=0
 ```
 
-Use the image's default start command,
-`node node_modules/@truefoundry/trueforge/dist/main.js`, and set the
-health-check path to `/healthz`. Give the first startup time to apply migrations.
-Confirm the resolved outbound allowlist is a JSON array containing exactly the
-private PulsePilot hostname. Keep the runtime private. Leave `PUBLIC_BASE_URL`
-unset for the SSH-only setup. This guide uses API-key providers and does not
-set up browser-based OAuth callbacks.
+Clear the existing custom start command to use the image default, or set it
+to `node railway-trueforge-supervisor.mjs`. A custom command that invokes
+`dist/main.js` directly starts only the API. Set Railway's health-check path
+to `/healthz`, allow at least 120 seconds for startup, and use the **On Failure**
+restart policy. Keep the service private. Leave `PUBLIC_BASE_URL` unset for the
+SSH-only setup.
 
-In **trueforge-controller → Variables**, set:
+The supervisor launches the API on container loopback at 18790 and waits for
+its health endpoint. It then launches exactly one controller, sets its
+`SERVER_URL` to that loopback API, and waits for the pinned runtime's structured
+`Controller started` message. Its TCP listener then opens 8790 and forwards the
+upstream API and SSE unchanged. If either process exits, or the API fails three
+consecutive health probes, the supervisor closes the listener, terminates the
+remaining process, and exits with a failure status. A deployment stop signals
+both processes and bounds the graceful shutdown. The upstream controller has
+no health endpoint. Its startup message and exit status are monitored, but
+health does not prove that individual background jobs or external providers
+are succeeding.
 
-```dotenv
-RAILWAY_DOCKERFILE_PATH=deploy/railway/trueforge.Dockerfile
-STANDALONE=false
-DATABASE_URL=${{Postgres.DATABASE_URL}}
-DATABASE_POOL_MAX=2
-TRUEFORGE_API_KEY=${{trueforge-server.TRUEFORGE_API_KEY}}
-SERVER_URL=http://${{trueforge-server.RAILWAY_PRIVATE_DOMAIN}}:8790
-```
-
-Set the controller's custom start command to
-`node node_modules/@truefoundry/trueforge/dist/controller-main.js`. Leave its
-HTTP health check and public networking unset. The controller is a background
-worker with no HTTP listener. Start it after the server reports healthy and
-check its logs for the running controller loops. Run exactly one controller per
-database.
+Confirm the service log says `TrueForge server and controller ready` and the
+deployment passes `/healthz`. Confirm there is no public domain or TCP proxy
+for the TrueForge service. PulsePilot should continue to use the same private
+hostname and port 8790. Gemini, Zep, and approval setup below is only needed
+if it has not already been completed.
+[Upstream npm release](https://www.npmjs.com/package/@truefoundry/trueforge/v/0.188.0) · [Railway deployment draining](https://docs.railway.com/reference/deployments)
 
 ## 3. Configure Gemini and Zep privately
 
@@ -199,7 +203,7 @@ only**. Verify a signed-out browser gets a password challenge and
 `/api/events` rejects unauthenticated access. Sign in and confirm the workflow
 updates without refreshing. Only the health endpoint is available without
 authentication. Railway terminates TLS and its trusted edge provides
-`X-Forwarded-Proto`. This uses PulsePilot itself within the five service limit.
+`X-Forwarded-Proto`. This uses PulsePilot itself within the four existing services.
 The existing mutation token, SSRF protections and workload limits remain
 in effect. The dashboard credential grants operator access to the shared demo.
 
@@ -215,16 +219,15 @@ in effect. The dashboard credential grants operator access to the shared demo.
    index. Check that the second uses the same agent ID and shows verified
    retrieval. Check controller logs if ingestion fails.
 5. Review Railway's live memory and credit meters. A service killed for memory
-   is an actual trial blocker. Keep the two TrueForge processes on one replica
-   each, use small contexts and avoid concurrent provider runs during judging.
+   is an actual trial blocker. Keep the combined TrueForge service at one replica, use small contexts and
+   avoid concurrent provider runs during judging.
 
 These are estimates for a lightly used demo. Measure your own deployment.
 
 | Service | Typical RAM | Average vCPU | Initial storage budget |
 | --- | ---: | ---: | ---: |
 | PulsePilot | 120–300 MB | 0.01–0.08 | 1 GB |
-| TrueForge server | 300–850 MB | 0.03–0.20 | Image plus PostgreSQL |
-| TrueForge controller | 100–240 MB | 0.01–0.06 | Image only |
+| Combined TrueForge | See measured RSS below | 0.04–0.26 | Image plus PostgreSQL |
 | PostgreSQL | 80–400 MB | 0.01–0.10 | 1 GB |
 | Redis | 25–150 MB | 0.005–0.03 | 0.5 GB |
 
@@ -234,9 +237,8 @@ $20/vCPU-month and $0.15/GB-month volume rates. This excludes egress and
 provider charges. Railway applies outbound network restrictions to Limited
 Trials. If your trial cannot reach Gemini or Zep, those features require
 an account with the necessary outbound access. At that rate, $5 covers about **14 days** of runtime, subject
-to the trial's expiration date and actual usage. Five services consume all
-reported project slots, and a public proxy service or dedicated Zep deployment
-would exceed that allowance. The 1 GB per-service ceiling can be exceeded by
+to the trial's expiration date and actual usage. This deployment needs only the four services already running. The reported
+fifth-service creation failure rules out a separate controller. The 1 GB per-service ceiling can be exceeded by
 TrueForge bursts. Sustained hosting for a full month, higher concurrency and
 guaranteed availability cannot be assumed on $5. Gemini and Zep access and
 charges depend on those providers, independently of Railway credits.
@@ -244,11 +246,21 @@ charges depend on those providers, independently of Railway credits.
 
 ## Verification boundary
 
-The locked npm release started locally in distributed mode with PostgreSQL 18.7
-and Redis 7.0.15. PostgreSQL migrations ran, the controller started its loops, and
+A local scripted run measured **535.5 MiB combined idle RSS** and **590.4 MiB
+combined peak RSS** across the supervisor, server and controller. The sampled
+run covered two synthetic incidents with native delegation and approval.
+PostgreSQL, Redis, PulsePilot and the scripted provider are outside those
+figures. RSS can count shared pages more than once and excludes container
+page-cache accounting. The heap settings cap V8 old space only. Keep
+concurrency low and use Railway's memory meter to check the 1 GB limit with
+your provider and workload.
+
+The locked npm release started locally under the combined supervisor with
+PostgreSQL 18.7 and Redis 7.0.15. PostgreSQL migrations ran, the controller started its loops, and
 the server answered on IPv4 and IPv6. Two scripted model incidents completed
 native approval and delegation. The bootstrap accepted fixture Gemini and Zep
 settings and reused the existing registered agent. This exercised the provider
 configuration APIs with fixture keys. Actual Gemini responses, Zep Cloud
 retrieval, Railway routing and the trial resource ceiling require the acceptance
-checks above.
+checks above. The full Railway image and deployment were not exercised in this
+local run.

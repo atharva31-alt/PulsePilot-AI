@@ -11,8 +11,8 @@ FROM node:24-bookworm-slim
 WORKDIR /app
 ENV NODE_ENV=production STANDALONE=false HOST=:: PORT=8790
 COPY --from=dependencies /app/node_modules ./node_modules
-COPY scripts/railway-trueforge-bootstrap.mjs ./
-RUN chmod 0644 railway-trueforge-bootstrap.mjs
+COPY scripts/railway-trueforge-bootstrap.mjs scripts/railway-trueforge-supervisor.mjs ./
+RUN chmod 0644 railway-trueforge-bootstrap.mjs railway-trueforge-supervisor.mjs
 USER node
 EXPOSE 8790
-CMD ["node", "node_modules/@truefoundry/trueforge/dist/main.js"]
+CMD ["node", "railway-trueforge-supervisor.mjs"]
